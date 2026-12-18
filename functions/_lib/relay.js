@@ -31,7 +31,7 @@ const PROVIDER_TIMEOUT_MS = 4000;
 const STORYBOARD_PROVIDER_TIMEOUT_MS = 4500;
 const RELAY_DEADLINE_MS = 20500;
 const HEALTHCHECK_TIMEOUT_MS = 6000;
-const RELAY_VERSION = "advanced-worker-v20";
+const RELAY_VERSION = "advanced-worker-v21";
 
 // ---------------------------------------------------------------------------
 // Privacy budget for third-party providers.
@@ -1819,6 +1819,11 @@ async function fetchAudioFrom(url, rangeHeader) {
       try { await upstream.body?.cancel(); } catch {}
       return { error: "http-" + upstream.status };
     }
+    const upstreamType = String(upstream.headers.get("content-type") || "").toLowerCase();
+    if (upstreamType && !/^(?:audio\/|video\/mp4|application\/octet-stream)/.test(upstreamType)) {
+      try { await upstream.body?.cancel(); } catch {}
+      return { error: "not-audio:" + upstreamType.slice(0, 30) };
+    }
     const length = Number(upstream.headers.get("content-length"));
     if (upstream.status === 200 && Number.isFinite(length) && length > AUDIO_MAX_BYTES) {
       try { await upstream.body?.cancel(); } catch {}
@@ -1875,7 +1880,8 @@ async function proxyAudio(videoId, request) {
       "X-Content-Type-Options": "nosniff",
       "Cross-Origin-Resource-Policy": "same-origin",
       "Referrer-Policy": "no-referrer",
-      "X-Audio-Source": candidate.source.split(":")[0]
+      "X-Audio-Source": candidate.source.split(":")[0],
+      "X-Audio-Tried": reasons.slice(0, 6).join(" ").slice(0, 300)
     };
     const length = Number(upstream.headers.get("content-length"));
     if (Number.isFinite(length)) headers["Content-Length"] = String(length);
@@ -1987,7 +1993,8 @@ export async function handleApiRequest(request, env = {}) {
       status: probe.status,
       source: probe.headers.get("X-Audio-Source") || "",
       type: probe.headers.get("Content-Type") || "",
-      contentRange: probe.headers.get("Content-Range") || ""
+      contentRange: probe.headers.get("Content-Range") || "",
+      tried: probe.headers.get("X-Audio-Tried") || ""
     };
     if (probe.status >= 400) { try { Object.assign(info, await probe.json()); } catch {} }
     else { try { info.bytes = (await probe.arrayBuffer()).byteLength; } catch {} }

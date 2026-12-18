@@ -1099,8 +1099,8 @@ test("public health route is static and never contacts a provider", async () => 
   try {
     const response = await onRequest(context("/api/health", { Origin: SITE }));
     assert.equal(response.status, 200);
-    assert.equal(response.headers.get("X-MTube-Relay"), "advanced-worker-v20");
-    assert.deepEqual(await response.json(), { function: "ok", version: "advanced-worker-v20" });
+    assert.equal(response.headers.get("X-MTube-Relay"), "advanced-worker-v21");
+    assert.deepEqual(await response.json(), { function: "ok", version: "advanced-worker-v21" });
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1140,7 +1140,7 @@ test("Piped health probe calls only the fixed public API allowlist", async () =>
     const response = await handleApiRequest(healthRequest({ "X-Health-Token": HEALTH_ENV.HEALTH_TOKEN }), HEALTH_ENV);
     const data = await response.json();
     assert.equal(response.status, 200);
-    assert.equal(data.version, "advanced-worker-v20");
+    assert.equal(data.version, "advanced-worker-v21");
     assert.equal(data.probe, "piped-search");
     assert.equal(data.providers.length, PIPED_TEST_HOSTS.length);
     assert.equal(data.providers.every((provider) => provider.search && provider.results === 1), true);
