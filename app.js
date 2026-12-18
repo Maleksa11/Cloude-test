@@ -11,7 +11,7 @@
   };
   function tr(k){return L.en[k]}
   Object.assign(L.en,{searchPh:'Search…',searching:'Searching…',ph:'Paste a video or playlist link',paste:'Paste',go:'Play',
-    forYou:'For you',because:'Because you watched:',stale:'Could not refresh right now, so this is your last page.',popular:'Popular picks',recent:'Recently watched',feedHint:'Watch a few videos and this page will learn what you like.',feedHintOff:'Personalized feed is off, so these are general picks. Switch it on in More options to get videos based on what you watch.',
+    forYou:'For you',because:'Because you watched:',moreLike:'More like:',stale:'Could not refresh right now, so this is your last page.',popular:'Popular picks',recent:'Recently watched',feedHint:'Watch a few videos and this page will learn what you like.',feedHintOff:'Personalized feed is off, so these are general picks. Switch it on in More options to get videos based on what you watch.',
     feedFail:'Could not load videos right now.',retry:'Try again',views:'views',results:'Results',clearHist:'Clear my history',
     clearAsk:'Clear your watch history on this device?',historyMore:'Show more',historyLess:'Show less',install:'Install as an app',refresh:'Refresh',
     loadingMore:'Loading more videos…',loadingFeed:'Loading videos…',refreshingFeed:'Finding fresh videos…',
@@ -1043,9 +1043,9 @@
     var from=6*(page-1),seeds=h.slice(from,from+6);
     if(seeds.length<3){
       var shown=(lastFeed||[]),k=Math.max(0,(page-2)*4);
-      seeds=seeds.concat(shown.slice(k,k+6-seeds.length).map(function(it){return {i:it.id,t:it.t,a:it.a,ts:Date.now(),p:0,l:0}}));
+      seeds=seeds.concat(shown.slice(k,k+6-seeds.length).map(function(it){return {i:it.id,t:it.t,a:it.a,ts:Date.now(),p:0,l:0,shown:true}}));
     }
-    return seeds.map(function(e){return {slots:6,rel:e.i,wt:0.5,why:tr('because')+' '+whyText(e)}});
+    return seeds.map(function(e){return {slots:6,rel:e.i,wt:0.5,why:tr(e.shown?'moreLike':'because')+' '+whyText(e)}});
   }
   // How much one watched video says about your current taste: recent, watched through,
   // and rewatched videos count most.

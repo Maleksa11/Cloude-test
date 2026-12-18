@@ -31,7 +31,7 @@ const PROVIDER_TIMEOUT_MS = 4000;
 const STORYBOARD_PROVIDER_TIMEOUT_MS = 4500;
 const RELAY_DEADLINE_MS = 20500;
 const HEALTHCHECK_TIMEOUT_MS = 6000;
-const RELAY_VERSION = "advanced-worker-v19";
+const RELAY_VERSION = "advanced-worker-v20";
 
 // ---------------------------------------------------------------------------
 // Privacy budget for third-party providers.
@@ -1842,11 +1842,23 @@ async function proxyAudio(videoId, request) {
   for (const host of INVIDIOUS_HOSTS) {
     candidates.push({ url: "https://" + host + "/latest_version?id=" + videoId + "&itag=140&local=true", mime: "audio/mp4", source: "invidious:" + host });
   }
-  for (const candidate of candidates.slice(0, 4)) {
+  let refreshed = false;
+  for (let i = 0; i < candidates.length && i < 5; i++) {
+    const candidate = candidates[i];
     const got = await fetchAudioFrom(candidate.url, rangeHeader);
     if (!got.upstream) {
       reasons.push(candidate.source + ":" + got.error);
       if (candidate.source === entry.source) audioUrlCache.delete(videoId);
+      // YouTube's media links are tied to the address that asked for them, and this
+      // worker's outgoing address can change. Ask once for a fresh link before moving on.
+      if (candidate.source === "youtube" && !refreshed) {
+        refreshed = true;
+        const fresh = await resolveAudioUrl(videoId);
+        if (fresh.url && fresh.url !== candidate.url) {
+          entry = fresh;
+          candidates.splice(i + 1, 0, { url: fresh.url, mime: fresh.mime, source: fresh.source });
+        }
+      }
       continue;
     }
     if (candidate.source !== entry.source) {
