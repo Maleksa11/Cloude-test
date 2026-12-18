@@ -94,11 +94,11 @@ test("player preserves the original pointer-event interaction model", async () =
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   assert.ok(html.includes('<div id="touch"></div>'));
   assert.ok(!html.includes('<button id="touch"'));
-  assert.ok(html.includes("style.css?v=76"));
-  assert.ok(html.includes("app.js?v=76"));
+  assert.ok(html.includes("style.css?v=77"));
+  assert.ok(html.includes("app.js?v=77"));
 
   const sw = await readFile(new URL("../sw.js", import.meta.url), "utf8");
-  assert.ok(sw.includes("malek-tube-shell-v76"));
+  assert.ok(sw.includes("malek-tube-shell-v77"));
 });
 
 test("warms storyboard sprites near the current playhead before timeline hover", async () => {

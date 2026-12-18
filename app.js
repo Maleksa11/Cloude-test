@@ -11,7 +11,7 @@
   };
   function tr(k){return L.en[k]}
   Object.assign(L.en,{searchPh:'Search…',searching:'Searching…',ph:'Paste a video or playlist link',paste:'Paste',go:'Play',
-    forYou:'For you',because:'Because you watched:',stale:'Could not refresh right now, so this is your last page.',popular:'Popular picks',recent:'Recently watched',feedHint:'Watch a few videos and this page will learn what you like.',feedHintOff:'Personalized feed is off, so these are general picks. Switch it on in More options to get videos based on what you watch.',
+    forYou:'For you',because:'Because you watched:',channelWatched:'From a channel you watch:',stale:'Could not refresh right now, so this is your last page.',popular:'Popular picks',recent:'Recently watched',feedHint:'Watch a few videos and this page will learn what you like.',feedHintOff:'Personalized feed is off, so these are general picks. Switch it on in More options to get videos based on what you watch.',
     feedFail:'Could not load videos right now.',retry:'Try again',views:'views',results:'Results',clearHist:'Clear my history',
     clearAsk:'Clear your watch history on this device?',historyMore:'Show more',historyLess:'Show less',install:'Install as an app',refresh:'Refresh',
     loadingMore:'Loading more videos…',loadingFeed:'Loading videos…',refreshingFeed:'Finding fresh videos…',
@@ -820,7 +820,7 @@
     var tt=document.createElement('b');tt.textContent=it.t||tr('video');
     var sm=document.createElement('small');sm.textContent=[it.a,viewsText(it.v),it.p].filter(Boolean).join(' • ');
     meta.appendChild(tt);meta.appendChild(sm);
-    if(it.w){var why=document.createElement('small');why.className='why';why.textContent=tr('because')+' '+it.w;meta.appendChild(why)}
+    if(it.w){var why=document.createElement('small');why.className='why';why.textContent=it.w;meta.appendChild(why)}
     b.appendChild(th);b.appendChild(meta);
     b.addEventListener('click',function(){playFrom(list,b.dataset.videoId)});
     return b;
@@ -992,7 +992,13 @@
   function feedSource(p,page){
     var load=p.rel?(page>1?Promise.resolve([]):relatedOf(p.rel)):searchQ(p.q,page);
     return load.then(function(list){
-      (list||[]).forEach(function(x){x.w=p.why||''});
+      list=list||[];
+      if(p.author){
+        var want=String(p.author).trim().toLowerCase();
+        var own=list.filter(function(x){return String(x.a||'').trim().toLowerCase()===want});
+        list=own.length?own:list.slice(0,6);
+      }
+      list.forEach(function(x){x.w=p.why||''});
       return list;
     });
   }
@@ -1004,30 +1010,34 @@
       topics=topics.slice(shift).concat(topics.slice(0,shift));
       return topics.slice(0,4).map(function(t){return {slots:Math.round(FEED_N/4),q:t[1]}});
     }
-    // "For you" is built from what you watched lately, newest first:
-    //  1. YouTube's related videos for the video you watched last (largest share, top of page),
-    //  2. related videos for the one before it,
-    //  3. related videos for one more recent video, picked by interest weight (varies per visit),
-    //  4. up to two searches for your strongest recent interests.
-    // Interest fades with time (half-life three days), so new viewing quickly takes over.
-    var weighted=h.slice(0,40).map(function(e){return {e:e,w:interestWeight(e)}});
-    var plan=[{slots:Math.round(FEED_N*0.3),rel:h[0].i,why:whyText(h[0])}];
-    if(h[1])plan.push({slots:Math.round(FEED_N*0.2),rel:h[1].i,why:whyText(h[1])});
-    var pool=weighted.slice(2,20);
-    if(pool.length){
-      var total=pool.reduce(function(x,p){return x+p.w},0),r=pseudoRandom(rotation)*total,pick=pool[0];
-      for(var k=0;k<pool.length;k++){r-=pool[k].w;if(r<=0){pick=pool[k];break}}
-      plan.push({slots:Math.round(FEED_N*0.15),rel:pick.e.i,why:whyText(pick.e)});
-    }
-    var searchSlots=Math.max(6,FEED_N-plan.reduce(function(x,p){return x+p.slots},0));
-    var cl=cluster(h).sort(function(a,b){return b.w-a.w}).slice(0,h.length>1?2:1),sum=cl.reduce(function(x,c){return x+c.w},0)||1;
-    return plan.concat(cl.map(function(c){
+    // "For you" works like YouTube's home page: what you watched lately decides it, and
+    // every recent video counts, not only the last one or two.
+    //  1. Related videos from YouTube for each of your last five videos. Each gets a share
+    //     in proportion to how recent and how completely you watched it (never less than 4).
+    //  2. The channels you watch most lately: their own videos (your favourite creators).
+    //  3. One search on the topic of your strongest recent interest.
+    // Interest fades with time (half-life three days), so new viewing takes over quickly.
+    var recent=h.slice(0,5),relBudget=Math.round(FEED_N*0.55);
+    var wts=recent.map(function(e,i){return interestWeight(e)*(1-0.06*i)}),wsum=wts.reduce(function(x,y){return x+y},0)||1;
+    var plan=recent.map(function(e,i){
+      return {slots:Math.max(4,Math.round(relBudget*wts[i]/wsum)),rel:e.i,why:tr('because')+' '+whyText(e)};
+    });
+    var byAuthor=Object.create(null);
+    h.slice(0,20).forEach(function(e){
+      if(!e.a||e.a.length<2)return;
+      var o=byAuthor[e.a]||(byAuthor[e.a]={a:e.a,w:0});o.w+=interestWeight(e);
+    });
+    Object.keys(byAuthor).map(function(k){return byAuthor[k]}).sort(function(x,y){return y.w-x.w}).slice(0,2).forEach(function(c){
+      plan.push({slots:Math.round(FEED_N*0.16),q:c.a.slice(0,80),author:c.a,why:tr('channelWatched')+' '+c.a});
+    });
+    var cl=cluster(h).sort(function(a,b){return b.w-a.w}).slice(0,1);
+    cl.forEach(function(c){
       var seed=h.filter(function(e){return e.i===c.m[0].i})[0]||h[0],terms=[];
-      wordsOf(seed.t).slice(0,5).forEach(function(w){if(terms.indexOf(w)<0)terms.push(w)});
-      (seed.k||[]).slice(0,3).forEach(function(w){wordsOf(w).forEach(function(x){if(terms.indexOf(x)<0&&terms.length<7)terms.push(x)})});
-      var query=terms.slice(0,6).join(' ')||seed.t||seed.a||'YouTube';
-      return {slots:Math.max(4,Math.round(searchSlots*c.w/sum)),q:query,why:whyText(seed)};
-    }));
+      wordsOf(seed.t).slice(0,4).forEach(function(w){if(terms.indexOf(w)<0)terms.push(w)});
+      var query=terms.join(' ')||seed.t||seed.a||'YouTube';
+      plan.push({slots:Math.round(FEED_N*0.12),q:query,why:tr('because')+' '+whyText(seed)});
+    });
+    return plan;
   }
   // How much one watched video says about your current taste: recent, watched through,
   // and rewatched videos count most.
@@ -1044,7 +1054,7 @@
     h.slice(0,30).forEach(function(e){if(e.a)authors[e.a]=(authors[e.a]||0)+interestWeight(e)});
     var cols=plan.map(function(p,i){
       var arr=(lists[i]||[]).filter(function(x){return !watched[x.id]&&!blocked[x.id]});
-      arr.forEach(function(x,r){x.s=1/(r+2)+.25*Math.min(1,(authors[x.a]||0))});
+      arr.forEach(function(x,r){x.s=1/(r+2)+.6*Math.min(1,(authors[x.a]||0))});
       arr.sort(function(a,b){return b.s-a.s});
       return {arr:arr,left:p.slots,total:p.slots,pos:0};
     });
@@ -1055,7 +1065,7 @@
       if(best<0){for(var j=0;j<cols.length;j++)if(cols[j].pos<cols[j].arr.length){best=j;break}}
       if(best<0)break;
       var c=cols[best],x=c.arr[c.pos++];c.left--;
-      if(seen[x.id])continue;if((perAuthor[x.a]||0)>=3)continue;
+      if(seen[x.id])continue;if((perAuthor[x.a]||0)>=(authors[x.a]?7:3))continue;
       seen[x.id]=1;perAuthor[x.a]=(perAuthor[x.a]||0)+1;out.push({id:x.id,t:x.t,a:x.a,v:x.v,l:x.l,p:x.p,w:x.w||''});
     }
     return out;
@@ -1788,7 +1798,7 @@
 // nothing else; it cannot create HTML or script text.
 (function registerServiceWorker(){
   if(!('serviceWorker' in navigator))return;
-  var swUrl='sw.js?v=76';
+  var swUrl='sw.js?v=77';
   if(window.trustedTypes&&window.trustedTypes.createPolicy){
     try{
       swUrl=window.trustedTypes.createPolicy('mtube-sw',{createScriptURL:function(value){
