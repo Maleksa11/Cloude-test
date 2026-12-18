@@ -496,10 +496,7 @@
     try { yt.contentWindow.postMessage(JSON.stringify({ event: 'command', func: func, args: args || [] }), 'https://www.youtube.com'); } catch (e) {}
   }
   function embedUrl(id, start, list) {
-    // In PiP mode the player shows YouTube's own controls, whose fullscreen button opens the
-    // phone's video player; from there the phone offers picture in picture.
-    var q = P.native ? 'autoplay=1&controls=1&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&fs=1&cc_load_policy=0&enablejsapi=1'
-      : 'autoplay=1&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&disablekb=1&fs=0&cc_load_policy=0&enablejsapi=1';
+    var q = 'autoplay=1&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&disablekb=1&fs=0&cc_load_policy=0&enablejsapi=1';
     try { if (/^https?:/.test(location.href)) q += '&origin=' + encodeURIComponent(location.origin); } catch (e) {}
     if (start > 1) q += '&start=' + Math.floor(start);
     return list ? 'https://www.youtube.com/embed/videoseries?list=' + encodeURIComponent(list) + '&' + q
@@ -606,7 +603,6 @@
     clearTimeout(P.startTimer); clearTimeout(P.hideTimer);
     yt.onload = null; yt.src = 'about:blank';
     stage.hidden = true; $('setup').hidden = false;
-    if (P.native) { P.native = false; stage.classList.remove('native'); $('b-pip').classList.remove('on'); $('b-pip').setAttribute('aria-pressed', 'false'); }
     land(false); closeList(); setStatus('');
     drawHistory();
     // "For you" counts the video you just watched right away.
@@ -738,7 +734,7 @@
   function scheduleHide() {
     clearTimeout(P.hideTimer);
     P.hideTimer = setTimeout(function () {
-      if (P.playing && !P.dragging && !P.native && !$('list').classList.contains('open')) stage.classList.add('controls-hidden');
+      if (P.playing && !P.dragging && !$('list').classList.contains('open')) stage.classList.add('controls-hidden');
     }, 3000);
   }
 
@@ -925,20 +921,6 @@
     settings.fill = !settings.fill; ls('fill', settings.fill ? '1' : '0');
     slide.className = settings.fill ? 'fill' : 'fit'; updateModeButtons(); revealControls();
   });
-  // Picture in picture. A page cannot put YouTube's video into PiP itself (the video lives
-  // inside YouTube's frame), so this reloads the player with YouTube's controls at the same
-  // second; its fullscreen button then gives the phone's own player with the PiP button.
-  function setNative(on) {
-    P.native = !!on;
-    stage.classList.toggle('native', P.native);
-    var b = $('b-pip');
-    b.classList.toggle('on', P.native); b.setAttribute('aria-pressed', P.native ? 'true' : 'false');
-    if (P.native) { slide.className = 'fit'; stage.classList.remove('controls-hidden'); } else { slide.className = settings.fill ? 'fill' : 'fit'; }
-    if (P.id && !P.playlist) { P.ready = false; loadIntoFrame(P.id, P.t); }
-    hint(P.native ? 'Tap YouTube’s fullscreen button, then the PiP button (or swipe home while it plays)' : 'Back to normal controls');
-  }
-  $('b-pip').addEventListener('click', function () { setNative(!P.native); revealControls(true); });
-
   $('b-autoplay').addEventListener('click', function () {
     settings.autoplay = !settings.autoplay; ls('autoplay', settings.autoplay ? '1' : '0');
     updateAutoplay(); hint(settings.autoplay ? 'Autoplay on' : 'Autoplay off'); revealControls();
@@ -1015,11 +997,11 @@
   // Offline shell
   (function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
-    var swUrl='sw.js?v=82';
+    var swUrl='sw.js?v=83';
     if (window.trustedTypes && window.trustedTypes.createPolicy) {
       try {
         swUrl = window.trustedTypes.createPolicy('mtube-sw', { createScriptURL: function (value) {
-          if (value !== 'sw.js?v=82') throw new Error('Blocked service worker URL');
+          if (value !== 'sw.js?v=83') throw new Error('Blocked service worker URL');
           return value;
         } }).createScriptURL(swUrl);
       } catch (e) { return; }

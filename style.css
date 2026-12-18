@@ -686,7 +686,3 @@ body{overscroll-behavior-x:none;touch-action:pan-y}
 
 .vmeta small.why{color:#7fb2ff;font-size:11px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
 
-/* PiP mode: YouTube's own controls (fullscreen and picture in picture) take the taps */
-#stage.native #touch{display:none}
-#stage.native #slide,#stage.native #slide iframe{pointer-events:auto!important}
-#stage.native #bar,#stage.native #b-toggle,#stage.native #hint{display:none}
