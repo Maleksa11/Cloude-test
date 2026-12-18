@@ -31,7 +31,7 @@ const PROVIDER_TIMEOUT_MS = 4000;
 const STORYBOARD_PROVIDER_TIMEOUT_MS = 4500;
 const RELAY_DEADLINE_MS = 20500;
 const HEALTHCHECK_TIMEOUT_MS = 6000;
-const RELAY_VERSION = "advanced-worker-v17";
+const RELAY_VERSION = "advanced-worker-v18";
 
 // ---------------------------------------------------------------------------
 // Privacy budget for third-party providers.
@@ -1299,7 +1299,7 @@ async function fetchYouTubeNextUncached(videoId) {
       "Origin": "https://www.youtube.com"
     }),
     body,
-    redirect: "error"
+    redirect: "manual"
   }, YT_NEXT_TIMEOUT_MS, async (response) => {
     if (!response.ok) return { error: "http-" + response.status };
     const text = await response.text();
@@ -1330,7 +1330,7 @@ async function fetchYouTubeNext(videoId) {
   const job = (async () => {
     let value;
     try { value = await fetchYouTubeNextUncached(videoId); }
-    catch (error) { value = { error: error && error.name === "AbortError" ? "timeout" : "fetch" }; }
+    catch (error) { value = { error: error && error.name === "AbortError" ? "timeout" : "fetch:" + String((error && error.message) || "").slice(0, 80) }; }
     if (value && value.related) {
       if (ytRelatedCache.size >= 1000) ytRelatedCache.delete(ytRelatedCache.keys().next().value);
       ytRelatedCache.set(videoId, { at: Date.now(), value });
@@ -1369,7 +1369,7 @@ async function fetchYouTubeAudioWith(videoId, client) {
       context: { client: { clientName: client.name, clientVersion: client.version, hl: "en", gl: "US", ...client.extra } },
       videoId, contentCheckOk: true, racyCheckOk: true
     }),
-    redirect: "error"
+    redirect: "manual"
   }, 6000, async (response) => {
     if (!response.ok) return { error: client.name + ":http-" + response.status };
     const text = await response.text();
@@ -1393,7 +1393,7 @@ async function fetchYouTubeAudio(videoId, reasons) {
   for (const client of YT_PLAYER_CLIENTS) {
     let result;
     try { result = await fetchYouTubeAudioWith(videoId, client); }
-    catch (error) { result = { error: client.name + ":" + (error && error.name === "AbortError" ? "timeout" : "fetch") }; }
+    catch (error) { result = { error: client.name + ":" + (error && error.name === "AbortError" ? "timeout" : "fetch:" + String((error && error.message) || "").slice(0, 60)) }; }
     if (result && result.url) return result;
     reasons.push(result && result.error ? result.error : client.name + ":unknown");
   }
@@ -1808,7 +1808,8 @@ async function proxyAudio(videoId, request) {
       "Cache-Control": "private, no-store",
       "X-Content-Type-Options": "nosniff",
       "Cross-Origin-Resource-Policy": "same-origin",
-      "Referrer-Policy": "no-referrer"
+      "Referrer-Policy": "no-referrer",
+      "X-Audio-Source": candidate.source.split(":")[0]
     };
     const length = Number(upstream.headers.get("content-length"));
     if (Number.isFinite(length)) headers["Content-Length"] = String(length);
