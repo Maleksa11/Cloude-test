@@ -31,7 +31,7 @@ const PROVIDER_TIMEOUT_MS = 4000;
 const STORYBOARD_PROVIDER_TIMEOUT_MS = 4500;
 const RELAY_DEADLINE_MS = 20500;
 const HEALTHCHECK_TIMEOUT_MS = 6000;
-const RELAY_VERSION = "advanced-worker-v12";
+const RELAY_VERSION = "advanced-worker-v13";
 
 // ---------------------------------------------------------------------------
 // Privacy budget for third-party providers.
@@ -67,6 +67,7 @@ export function resetRelayState() {
   hostState.clear();
   rateBuckets.clear();
   spokenCache.clear();
+  titleCache.clear();
   spokenCheckEnabled = true;
   publishedHost.clear();
   diagnosticsEnabled = false;
@@ -535,18 +536,15 @@ async function fetchPiped(path, validate) {
   }, { group: "piped", maxAttempts: PIPED_MAX_ATTEMPTS });
 }
 
-async function fetchPipedPreferred(path, language, validate, project) {
+async function fetchPipedPreferred(path, language, validate, project, accept) {
+  const keep = accept || ((text) => isPreferredSearchText(text, language));
   let fallback = null;
   const result = await hedgedRace(PIPED_HOSTS, async (host) => {
     const fetched = await fetchPipedFromHost(host, path, language);
     if (!fetched.ok) return fetched;
     if (!validate(fetched.data)) return { ok: false, failure: { host, status: "unexpected-data" } };
     // Keep English first, then Arabic (stable sort keeps the provider's own order inside each group).
-    const matches = project(fetched.data)
-      .map((item) => ({ item, rank: searchLanguageRank(item.text, language) }))
-      .filter((entry) => entry.rank >= 0)
-      .sort((a, b) => a.rank - b.rank)
-      .map((entry) => entry.item);
+    const matches = project(fetched.data).filter((item) => keep(item.text));
     if (matches.length) return { ok: true, host, data: fetched.data, matches };
     // A healthy provider that simply has no result in the requested language:
     // remember it, but keep looking (bounded by the attempt budget) without
@@ -566,7 +564,7 @@ async function fetchPipedPreferred(path, language, validate, project) {
 // Piped's /streams answer carries both. Results are remembered per video ID.
 // ---------------------------------------------------------------------------
 const ALLOWED_SPOKEN = new Set(["en", "ar"]);
-const SPOKEN_CHECK_MAX = 16;
+const SPOKEN_CHECK_MAX = 12;
 const SPOKEN_CHECK_CONCURRENCY = 6;
 const SPOKEN_CHECK_BUDGET_MS = 5500;
 const SPOKEN_CACHE_MAX = 3000;
@@ -630,10 +628,106 @@ async function detectSpokenLanguage(videoId) {
       return { ok: false, soft: true, failure: { host, status: "unexpected-data" } };
     }
     return { ok: true, host, lang: spokenLanguageFromStreams(fetched.data) };
-  }, { group: "piped", maxAttempts: 2, staggerMs: 2500, deadlineMs: SPOKEN_CHECK_BUDGET_MS });
+  }, { group: "piped", maxAttempts: 1, deadlineMs: SPOKEN_CHECK_BUDGET_MS });
   if (!result.ok) return "";
   publishSpoken(videoId, result.lang);
   return result.lang;
+}
+
+// ---------------------------------------------------------------------------
+// Original titles. Piped (and YouTube itself, for most clients) hands out titles that
+// YouTube machine-translated into English. YouTube's oEmbed answer carries the title
+// exactly as the uploader wrote it, so every listed video gets its title from there.
+// ---------------------------------------------------------------------------
+const ORIGINAL_TITLE_CONCURRENCY = 8;
+const ORIGINAL_TITLE_BUDGET_MS = 4000;
+const ORIGINAL_TITLE_CACHE_URL = "https://relay-state.invalid/title/";
+const titleCache = new Map();
+
+async function fetchOriginalTitle(videoId) {
+  if (titleCache.has(videoId)) return titleCache.get(videoId);
+  try {
+    if (typeof caches !== "undefined" && caches.default) {
+      const hit = await caches.default.match(ORIGINAL_TITLE_CACHE_URL + videoId);
+      if (hit) {
+        const cached = (await hit.text()).slice(0, 300);
+        if (cached) { titleCache.set(videoId, cached); return cached; }
+      }
+    }
+  } catch {}
+  const target = "https://www.youtube.com/oembed?format=json&url=" +
+    encodeURIComponent("https://www.youtube.com/watch?v=" + videoId);
+  let title = "";
+  try {
+    title = await timedFetch(target, {
+      method: "GET",
+      // No Accept-Language: any language preference invites YouTube to translate.
+      headers: new Headers({
+        "Accept": "application/json",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+      }),
+      redirect: "manual"
+    }, 3500, async (upstream) => {
+      if (!upstream.ok || !/^application\/json(?:\s*;|$)/i.test(upstream.headers.get("content-type") || "")) return "";
+      const text = await upstream.text();
+      if (text.length > 100000) return "";
+      const data = JSON.parse(text);
+      return data && typeof data.title === "string" && data.title.length <= 300 ? data.title : "";
+    });
+  } catch { title = ""; }
+  if (title) {
+    if (titleCache.size >= SPOKEN_CACHE_MAX) titleCache.delete(titleCache.keys().next().value);
+    titleCache.set(videoId, title);
+    try {
+      if (typeof caches !== "undefined" && caches.default) {
+        caches.default.put(ORIGINAL_TITLE_CACHE_URL + videoId, new Response(title, {
+          headers: { "Cache-Control": "public, max-age=604800" }
+        })).catch(() => {});
+      }
+    } catch {}
+  }
+  return title;
+}
+
+// Runs fn over ids with a concurrency cap and a time budget; unfinished ids are absent.
+async function mapWithBudget(ids, limit, budgetMs, fn) {
+  const out = new Map();
+  let index = 0;
+  const worker = async () => {
+    while (index < ids.length) {
+      const id = ids[index++];
+      try { out.set(id, await fn(id)); } catch {}
+    }
+  };
+  const workers = Promise.all(Array.from({ length: Math.min(limit, ids.length) }, worker));
+  let timer = 0;
+  await Promise.race([workers, new Promise((r) => { timer = setTimeout(r, budgetMs); })]);
+  clearTimeout(timer);
+  return out;
+}
+
+// One pass for every list of videos the app shows:
+//  1. replace each title with the uploader's original title,
+//  2. keep English (first) and Arabic (second) by that original title, drop the rest,
+//  3. drop videos whose speech is in another language even if the title is English.
+// For an Arabic query only Arabic is kept.
+async function originalLanguageVideos(videos, language = "en", options = {}) {
+  let list = videos.filter((v) => v && VIDEO_ID.test(v.videoId));
+  if (spokenCheckEnabled && list.length) {
+    const titles = await mapWithBudget(list.slice(0, 40).map((v) => v.videoId),
+      ORIGINAL_TITLE_CONCURRENCY, options.titleBudgetMs || ORIGINAL_TITLE_BUDGET_MS, fetchOriginalTitle);
+    list = list.map((v) => {
+      const original = titles.get(v.videoId);
+      return original ? { ...v, title: original.slice(0, 300) } : v;
+    });
+  }
+  list = list
+    .map((video) => ({ video, rank: searchLanguageRank(video.title, language) }))
+    .filter((entry) => entry.rank >= 0)
+    .sort((a, b) => a.rank - b.rank)
+    .map((entry) => entry.video);
+  if (options.spoken === false) return list;
+  return keepAllowedSpokenLanguage(list, (video) => video.videoId);
 }
 
 // Drops videos whose spoken language is known and is neither English nor Arabic.
@@ -671,18 +765,20 @@ function pipedSearchPath(url) {
 async function proxyPipedSearch(url) {
   const path = pipedSearchPath(url);
   const language = preferredSearchLanguage(one(url, "q"));
-  // Piped's public search API has no locale parameter, so enforce language on returned titles.
+  // A provider is good enough when its (possibly translated) titles are English or Arabic;
+  // the final language decision is made on the original titles below.
   const result = await fetchPipedPreferred(
     path,
     language,
     (data) => !!data && typeof data === "object" && !Array.isArray(data) && Array.isArray(data.items),
-    (data) => data.items.map(extractPipedVideo).filter(Boolean).map((video) => ({ text: video.title, value: video }))
+    (data) => data.items.map(extractPipedVideo).filter(Boolean).map((video) => ({ text: video.title, value: video })),
+    (text) => searchLanguageRank(text, "en") >= 0
   );
   if (!result.ok) {
     console.warn("[MTube relay] All Piped search providers failed:", result.failures);
     return jsonResponse({ error: "Video search is temporarily unavailable.", ...publicDiagnostics("providers", result.failures) }, 503);
   }
-  const items = await keepAllowedSpokenLanguage(result.matches.map((item) => item.value), (video) => video.videoId);
+  const items = await originalLanguageVideos(result.matches.map((item) => item.value), language);
   const nextPage = typeof result.data.nextpage === "string" && result.data.nextpage.length <= 10000
     ? result.data.nextpage : null;
   return jsonResponse({ items, nextPage });
@@ -1190,11 +1286,12 @@ async function proxyPipedVideo(videoId, includeStoryboards = true, region = "JO"
       publishedText: video.publishedText
     };
   }).filter(Boolean).slice(0, 40);
-  // The For you feed asks for recommendations only; check what those videos are spoken in.
-  // Opening a video (full fields) stays fast and skips this check.
-  const recommendedChecked = includeStoryboards
-    ? recommendedVideos
-    : await keepAllowedSpokenLanguage(recommendedVideos, (video) => video.videoId);
+  // Original titles everywhere. The For you feed (recommendations only) also gets the
+  // spoken-language check; opening a video keeps it quick and checks titles only.
+  const [recommendedChecked, originalTitle] = await Promise.all([
+    originalLanguageVideos(recommendedVideos, "en", includeStoryboards ? { spoken: false, titleBudgetMs: 2500 } : {}),
+    spokenCheckEnabled && metadataAvailable ? fetchOriginalTitle(videoId) : Promise.resolve("")
+  ]);
 
   if (includeStoryboards && !storyboards.length) {
     console.warn("[MTube relay] No storyboard source produced usable boards:", videoId, storyboardDiagnostics);
@@ -1202,7 +1299,7 @@ async function proxyPipedVideo(videoId, includeStoryboards = true, region = "JO"
 
   return jsonResponse({
     videoId,
-    title: String(metadata.title || "").slice(0, 300),
+    title: String(originalTitle || metadata.title || "").slice(0, 300),
     author: String(metadata.uploader || "").slice(0, 120),
     lengthSeconds,
     genre: "",
@@ -1350,6 +1447,10 @@ async function proxyImage(target, videoId, type) {
 }
 
 async function proxyOEmbed(videoId) {
+  if (spokenCheckEnabled) {
+    const original = await fetchOriginalTitle(videoId);
+    if (original) return jsonResponse({ title: original });
+  }
   const target = "https://www.youtube.com/oembed?format=json&url=" +
     encodeURIComponent("https://www.youtube.com/watch?v=" + videoId);
   try {

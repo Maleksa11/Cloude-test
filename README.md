@@ -38,7 +38,7 @@ browser ──same origin──▶ Cloudflare Worker (/api/*) ──▶ one publ
 | Does a provider see my IP, cookies or browser identity? | No. Outgoing requests are built from scratch; the provider sees the Worker. |
 | Who sees my IP? | Cloudflare (hosting) and YouTube (player, sprite sheets). |
 | What is stored locally? | History (≤500 entries, **auto-erased after 90 days**), progress, titles, settings — unencrypted local storage. |
-| Is the “For you” feed personalized? | **Off by default.** Turning it on sends phrases derived from watched titles through the relay. |
+| Is the “For you” feed personalized? | **On by default.** It sends phrases from watched titles and recently watched video IDs through the relay. It can be switched off in More options. |
 | Analytics / cookies / ads? | None from MTube. |
 
 ## Develop

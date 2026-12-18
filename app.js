@@ -11,7 +11,7 @@
   };
   function tr(k){return L.en[k]}
   Object.assign(L.en,{searchPh:'Search…',searching:'Searching…',ph:'Paste a video or playlist link',paste:'Paste',go:'Play',
-    forYou:'For you',popular:'Popular picks',recent:'Recently watched',feedHint:'Watch a few videos and this page will learn what you like.',feedHintOff:'Want picks based on what you watch? Switch on “Personalized feed” in More options. It stays off by default because it sends phrases from your history through the relay.',
+    forYou:'For you',popular:'Popular picks',recent:'Recently watched',feedHint:'Watch a few videos and this page will learn what you like.',feedHintOff:'Personalized feed is off, so these are general picks. Switch it on in More options to get videos based on what you watch.',
     feedFail:'Could not load videos right now.',retry:'Try again',views:'views',results:'Results',clearHist:'Clear my history',
     clearAsk:'Clear your watch history on this device?',historyMore:'Show more',historyLess:'Show less',install:'Install as an app',refresh:'Refresh',
     loadingMore:'Loading more videos…',loadingFeed:'Loading videos…',refreshingFeed:'Finding fresh videos…',
@@ -19,9 +19,9 @@
   var yt=$('yt'),slide=$('slide'),stage=$('stage'),flash=$('flash');
   var playing=true,fill=false,busy=false,autoplayEnabled=ls('autoplay')!=='0';
   var privacyMode=ls('privacyMode')==='1';
-  // "For you" builds search phrases from watched titles, and those phrases leave the
-  // device. It is therefore opt-in: off until the visitor switches it on.
-  var personalizeFeed=ls('personalize')==='1';
+  // "For you" builds search phrases and related-video requests from what you watched; those
+  // requests go through the relay. It is on by default and can be switched off in More options.
+  var personalizeFeed=ls('personalize')!=='0';
   function feedHistory(){return (privacyMode||!personalizeFeed)?[]:getHist()}
   var linkMode=false;
   var DEFAULT_REGION='JO';
@@ -964,7 +964,7 @@
   function cluster(h){
     var cl=[];
     h.slice(0,40).forEach(function(e,rank){
-      var tk=tokensOf(e),w=Math.pow(.94,rank)*(1+.4*Math.min((e.n||1)-1,3)),best=null,bs=0;
+      var tk=tokensOf(e),w=interestWeight(e),best=null,bs=0;
       cl.forEach(function(c){c.m.forEach(function(m){var sc=sim(tk,m.tk,e.a,m.a);if(sc>bs){bs=sc;best=c}})});
       var mem={i:e.i,tk:tk,a:e.a};
       if(best&&bs>=.3){best.m.push(mem);best.w+=w}else cl.push({w:w,m:[mem]});
@@ -998,30 +998,47 @@
       topics=topics.slice(shift).concat(topics.slice(0,shift));
       return topics.slice(0,4).map(function(t){return {slots:Math.round(FEED_N/4),q:t[1]}});
     }
-    // Two sources of "videos like what you watched":
-    //  - YouTube's own related videos for two recent videos (rotating through the last six),
-    //  - searches built from the strongest interest clusters in your history.
-    var plan=[],recent=h.slice(0,6),pickA=(rotation-1)%recent.length,pickB=(pickA+1)%recent.length;
-    [pickA,pickB].forEach(function(k,n){
-      if(n&&k===pickA)return;
-      plan.push({slots:Math.round(FEED_N*0.22),rel:recent[k].i});
-    });
-    var cl=cluster(h).sort(function(a,b){return b.w-a.w}).slice(0,3),sum=cl.reduce(function(x,c){return x+c.w},0)||1;
-    var searchSlots=FEED_N-plan.reduce(function(x,p){return x+p.slots},0);
+    // "For you" is built from what you watched lately, newest first:
+    //  1. YouTube's related videos for the video you watched last (largest share, top of page),
+    //  2. related videos for the one before it,
+    //  3. related videos for one more recent video, picked by interest weight (varies per visit),
+    //  4. up to two searches for your strongest recent interests.
+    // Interest fades with time (half-life three days), so new viewing quickly takes over.
+    var weighted=h.slice(0,40).map(function(e){return {e:e,w:interestWeight(e)}});
+    var plan=[{slots:Math.round(FEED_N*0.3),rel:h[0].i}];
+    if(h[1])plan.push({slots:Math.round(FEED_N*0.2),rel:h[1].i});
+    var pool=weighted.slice(2,20);
+    if(pool.length){
+      var total=pool.reduce(function(x,p){return x+p.w},0),r=pseudoRandom(rotation)*total,pick=pool[0];
+      for(var k=0;k<pool.length;k++){r-=pool[k].w;if(r<=0){pick=pool[k];break}}
+      plan.push({slots:Math.round(FEED_N*0.15),rel:pick.e.i});
+    }
+    var searchSlots=Math.max(6,FEED_N-plan.reduce(function(x,p){return x+p.slots},0));
+    var cl=cluster(h).sort(function(a,b){return b.w-a.w}).slice(0,h.length>1?2:1),sum=cl.reduce(function(x,c){return x+c.w},0)||1;
     return plan.concat(cl.map(function(c){
       var seed=h.filter(function(e){return e.i===c.m[0].i})[0]||h[0],terms=[];
       wordsOf(seed.t).slice(0,5).forEach(function(w){if(terms.indexOf(w)<0)terms.push(w)});
       (seed.k||[]).slice(0,3).forEach(function(w){wordsOf(w).forEach(function(x){if(terms.indexOf(x)<0&&terms.length<7)terms.push(x)})});
-      var query=terms.slice(0,7).join(' ')||seed.t||seed.a||'YouTube';
+      var query=terms.slice(0,6).join(' ')||seed.t||seed.a||'YouTube';
       return {slots:Math.max(4,Math.round(searchSlots*c.w/sum)),q:query};
     }));
   }
+  // How much one watched video says about your current taste: recent, watched through,
+  // and rewatched videos count most.
+  function interestWeight(e){
+    var ageHours=Math.max(0,(Date.now()-(+e.ts||0))/3600000);
+    var recency=Math.pow(0.5,ageHours/72);
+    var completion=e.l>0?Math.min(1,(+e.p||0)/e.l):0.5;
+    return recency*(0.35+0.65*completion)*(1+0.3*Math.min((e.n||1)-1,3));
+  }
+  function pseudoRandom(seed){var x=Math.sin(seed*12.9898+Date.now()/86400000)*43758.5453;return x-Math.floor(x)}
   function mergeFeed(plan,lists,h,excluded){
     var watched={},authors={},blocked=excluded||Object.create(null);
-    h.forEach(function(e){watched[e.i]=1;if(e.a)authors[e.a]=(authors[e.a]||0)+1});
+    getHist().forEach(function(e){watched[e.i]=1});
+    h.slice(0,30).forEach(function(e){if(e.a)authors[e.a]=(authors[e.a]||0)+interestWeight(e)});
     var cols=plan.map(function(p,i){
       var arr=(lists[i]||[]).filter(function(x){return !watched[x.id]&&!blocked[x.id]});
-      arr.forEach(function(x,r){x.s=1/(r+2)+.25*Math.min(1,(authors[x.a]||0)/3)});
+      arr.forEach(function(x,r){x.s=1/(r+2)+.25*Math.min(1,(authors[x.a]||0))});
       arr.sort(function(a,b){return b.s-a.s});
       return {arr:arr,left:p.slots,total:p.slots,pos:0};
     });
@@ -1581,14 +1598,17 @@
     customQueueActive=false;customQueueIds=[];customQueueIndex=-1;currentDurationHint=0;
     setPlayerStatus('');stage.classList.remove('controls-hidden');
     yt.src='about:blank';stage.hidden=true;$('setup').hidden=false;closeList();fs(false);stage.classList.remove('land');fill=false;slide.className='fit';ls('fill','0');updatePlayerModeButtons();try{screen.orientation.unlock()}catch(x){}
-    if(browseView==='feed')renderHome(true);
     drawHistory();restoreBrowseState();
-    save.then(function(){
+    var rebuilt=false;
+    function rebuild(){
+      if(rebuilt)return;rebuilt=true;
       var currentScroll=window.scrollY||document.documentElement.scrollTop||0;
       drawHistory();
       if(browseView==='feed')renderHome(true);
       window.scrollTo(0,currentScroll);
-    },function(){});
+    }
+    // Rebuild "For you" once the video you just watched is saved, so it counts right away.
+    save.then(rebuild,rebuild);setTimeout(rebuild,4000);
   }
   function customQueueStep(dir){
     if(!customQueueActive||!customQueueIds.length)return false;
@@ -1773,7 +1793,7 @@
 // nothing else; it cannot create HTML or script text.
 (function registerServiceWorker(){
   if(!('serviceWorker' in navigator))return;
-  var swUrl='sw.js?v=73';
+  var swUrl='sw.js?v=74';
   if(window.trustedTypes&&window.trustedTypes.createPolicy){
     try{
       swUrl=window.trustedTypes.createPolicy('mtube-sw',{createScriptURL:function(value){

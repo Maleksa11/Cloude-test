@@ -94,11 +94,11 @@ test("player preserves the original pointer-event interaction model", async () =
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   assert.ok(html.includes('<div id="touch"></div>'));
   assert.ok(!html.includes('<button id="touch"'));
-  assert.ok(html.includes("style.css?v=73"));
-  assert.ok(html.includes("app.js?v=73"));
+  assert.ok(html.includes("style.css?v=74"));
+  assert.ok(html.includes("app.js?v=74"));
 
   const sw = await readFile(new URL("../sw.js", import.meta.url), "utf8");
-  assert.ok(sw.includes("malek-tube-shell-v73"));
+  assert.ok(sw.includes("malek-tube-shell-v74"));
 });
 
 test("warms storyboard sprites near the current playhead before timeline hover", async () => {
@@ -181,10 +181,10 @@ test("browser never contacts providers directly and keeps only relay-bound reque
   assert.ok(app.includes("Math.floor(frameIndex/perSheet)"));
 });
 
-test("the personalized feed is opt-in and nothing derived from history is queried while it is off", async () => {
+test("the personalized feed is on by default, can be switched off, and nothing derived from history is queried while it is off", async () => {
   const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
-  assert.ok(app.includes("var personalizeFeed=ls('personalize')==='1';"));
+  assert.ok(app.includes("var personalizeFeed=ls('personalize')!=='0';"));
   assert.ok(app.includes("function feedHistory(){return (privacyMode||!personalizeFeed)?[]:getHist()}"));
   assert.ok(!app.includes("var h=privacyMode?[]:getHist(),excluded"), "the feed must read history through feedHistory() only");
   assert.ok(html.includes('id="personalizeToggle"'));
@@ -487,6 +487,52 @@ test("English search returns English first, then Arabic, and drops every other l
       "RTX 5090 vs RTX 4090 Gaming Benchmarks",
       "مراجعة RTX 5090 كاملة"
     ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("search shows each video's original title, never YouTube's English translation", async () => {
+  setSpokenLanguageCheck(true);
+  const oembedHeaders = [];
+  globalThis.fetch = async (url, init) => {
+    const target = new URL(String(url));
+    if (target.hostname === "www.youtube.com" && target.pathname === "/oembed") {
+      oembedHeaders.push(new Headers(init.headers).get("Accept-Language"));
+      const id = new URL(target.searchParams.get("url")).searchParams.get("v");
+      const originals = {
+        aaaaaaaaaaa: "مراجعة كرت RTX 5090 بالتفصيل",
+        bbbbbbbbbbb: "RTX 5090 im Test: Lohnt sich die Grafikkarte?",
+        ccccccccccc: "RTX 5090 Review - Worth It?"
+      };
+      return new Response(JSON.stringify({ title: originals[id] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (target.pathname.startsWith("/streams/")) {
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    // Piped hands out machine-translated English titles for every video.
+    return new Response(JSON.stringify({
+      items: [
+        { title: "Detailed RTX 5090 card review", url: "/watch?v=aaaaaaaaaaa", duration: 10 },
+        { title: "RTX 5090 tested: is the graphics card worth it?", url: "/watch?v=bbbbbbbbbbb", duration: 10 },
+        { title: "RTX 5090 Review - Worth It?", url: "/watch?v=ccccccccccc", duration: 10 }
+      ],
+      nextpage: null
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  try {
+    const response = await onRequest(context(
+      "/api/v1/search?q=" + encodeURIComponent("rtx 5090") + "&type=video&page=1&region=JO&hl=en",
+      { Origin: SITE }
+    ));
+    const data = await response.json();
+    assert.equal(response.status, 200);
+    assert.deepEqual(data.items.map((item) => item.title), [
+      "RTX 5090 Review - Worth It?",
+      "مراجعة كرت RTX 5090 بالتفصيل"
+    ]);
+    assert.equal(oembedHeaders.length, 3);
+    assert.equal(oembedHeaders.every((value) => value === null), true, "never ask YouTube for a translation");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -983,8 +1029,8 @@ test("public health route is static and never contacts a provider", async () => 
   try {
     const response = await onRequest(context("/api/health", { Origin: SITE }));
     assert.equal(response.status, 200);
-    assert.equal(response.headers.get("X-MTube-Relay"), "advanced-worker-v12");
-    assert.deepEqual(await response.json(), { function: "ok", version: "advanced-worker-v12" });
+    assert.equal(response.headers.get("X-MTube-Relay"), "advanced-worker-v13");
+    assert.deepEqual(await response.json(), { function: "ok", version: "advanced-worker-v13" });
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1024,7 +1070,7 @@ test("Piped health probe calls only the fixed public API allowlist", async () =>
     const response = await handleApiRequest(healthRequest({ "X-Health-Token": HEALTH_ENV.HEALTH_TOKEN }), HEALTH_ENV);
     const data = await response.json();
     assert.equal(response.status, 200);
-    assert.equal(data.version, "advanced-worker-v12");
+    assert.equal(data.version, "advanced-worker-v13");
     assert.equal(data.probe, "piped-search");
     assert.equal(data.providers.length, PIPED_TEST_HOSTS.length);
     assert.equal(data.providers.every((provider) => provider.search && provider.results === 1), true);

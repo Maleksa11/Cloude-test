@@ -16,7 +16,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
 <title>MTube</title>
-<link rel="stylesheet" href="./style.css?v=73">
+<link rel="stylesheet" href="./style.css?v=74">
 </head>
 <body>
 <main id="setup">
@@ -65,8 +65,8 @@
         <div id="privacyMenu" role="region" aria-label="Privacy controls" hidden>
           <strong>Privacy controls</strong>
           <button id="privacyToggle" type="button" aria-pressed="false">Private mode: Off</button>
-          <button id="personalizeToggle" type="button" aria-pressed="false">Personalized feed: Off</button>
-          <p>Private mode pauses new history saves and stops history-based recommendations. The personalized feed is off by default: when you switch it on, search phrases made from videos you watched are sent through the relay to a public provider. Neither option makes you anonymous: Cloudflare receives your connection, and the YouTube player connects directly from your device.</p>
+          <button id="personalizeToggle" type="button" aria-pressed="true">Personalized feed: On</button>
+          <p>Private mode pauses new history saves and stops history-based recommendations. The personalized feed is on by default: search phrases and related-video requests made from videos you watched are sent through the relay to a public provider. Switch it off to use generic topics instead. Neither option makes you anonymous: Cloudflare receives your connection, and the YouTube player connects directly from your device.</p>
           <a href="./privacy.html">Read the privacy notice</a>
         </div>
       </div>
@@ -134,6 +134,6 @@
 
 
 
-<script src="./app.js?v=73" defer></script>
+<script src="./app.js?v=74" defer></script>
 </body>
 </html>
