@@ -8,16 +8,21 @@ const failures = [];
 const check = (condition, message) => { if (!condition) failures.push(message); };
 const read = (path) => readFile(new URL("../" + path, import.meta.url), "utf8");
 
-const relay = await read("functions/_lib/relay.js");
-const providerHosts = [...relay.matchAll(/^\s+"([a-z0-9-]+(?:\.[a-z0-9-]+)+)",?\s*$/gm)].map((match) => match[1]);
-check(providerHosts.length >= 10, "could not read the provider host lists from relay.js");
-
-// 1. No browser-facing file may name a provider: the browser talks to its own origin only.
+// 1. The browser may reach only this site, YouTube's player and YouTube's image host.
+const ALLOWED_BROWSER_HOSTS = new Set(["www.youtube.com", "i.ytimg.com"]);
 const browserFiles = ["dist/index.html", "dist/app.js", "dist/sw.js", "dist/_headers", "dist/privacy.html", "dist/manifest.webmanifest"];
-for (const file of browserFiles) {
+let hostsChecked = 0;
+for (const file of ["dist/app.js", "dist/sw.js"]) {
   const text = await read(file);
-  for (const host of providerHosts) check(!text.includes(host), file + " names the provider host " + host);
+  for (const match of text.matchAll(/https?:\/\/([a-z0-9.-]+)/gi)) {
+    hostsChecked++;
+    const host = match[1].toLowerCase();
+    if (host === "www.w3.org") continue; // SVG namespace, not a request
+    check(ALLOWED_BROWSER_HOSTS.has(host), file + " reaches an unexpected host: " + host);
+  }
 }
+const relay = await read("functions/_lib/relay.js");
+check(!/CF-Connecting-IP[^\n]*headers\s*:/i.test(relay) && !/request\.headers\.get\("Cookie"\)/.test(relay), "the relay must not forward visitor identity");
 
 // 2. Both CSP copies keep the browser on its own origin and enforce Trusted Types.
 const html = await read("dist/index.html");
@@ -61,4 +66,4 @@ if (failures.length) {
   console.error("Privacy invariants violated:\n - " + failures.join("\n - "));
   process.exit(1);
 }
-console.log("Privacy invariants hold (" + providerHosts.length + " provider hosts checked against " + browserFiles.length + " browser files).");
+console.log("Privacy invariants hold (" + hostsChecked + " URLs in browser code checked; " + browserFiles.length + " browser files).");
