@@ -191,7 +191,7 @@
   function seek(t){
     if(!Number.isFinite(+t))return;
     if(dur)t=Math.min(+t,Math.max(0,dur-0.25));
-    t=Math.max(0,+t);cmd('seekTo',[t,true]);tcur=t;lastSec=-1;
+    t=Math.max(0,+t);cmd('seekTo',[t,true]);tcur=t;lastSec=-1;bgSeek(t);
     lastClockAt=Date.now();lastRemoteTimeAt=lastClockAt;paint(t);
     if(playerHasStarted)cmd('getCurrentTime');
   }
@@ -1482,6 +1482,7 @@
       progressClockRunning=false;playing=false;clearTimeout(controlsHideTimer);stage.classList.remove('controls-hidden');
     }
     updatePlayButton();
+    if(typeof s==='number')bgOnState(s);
     if(s===1)resumePendingVideo();
     var inf=d.info;
     if(inf&&typeof inf==='object'){
@@ -1507,7 +1508,7 @@
       if(typeof inf.duration==='number'&&Number.isFinite(inf.duration)&&inf.duration>0){dur=inf.duration;if(!drag)paint(tcur)}
       if(typeof inf.currentTime==='number'&&Number.isFinite(inf.currentTime)&&inf.currentTime>=0){
         tcur=inf.currentTime;lastRemoteTimeAt=Date.now();lastClockAt=lastRemoteTimeAt;
-        if(!drag)paint(tcur);saveHistoryProgress();
+        if(!drag)paint(tcur);saveHistoryProgress();bgSync();
       }
       if(!customQueueActive&&typeof inf.playlistIndex==='number'&&inf.playlistIndex!==cur)setCur(inf.playlistIndex);
     }
@@ -1608,6 +1609,7 @@
     setTimeout(function(){$('hint').style.opacity=0},3500);
   }
   function stop(){
+    bgStop();
     var endingId=currentVideoId;
     var save=endingId?recordHistory(endingId):Promise.resolve();
     currentVideoId='';clearTimeout(histTimer);clearTimeout(playerStartTimer);clearInterval(progressPollTimer);clearTimeout(controlsHideTimer);clearTimeout(customAdvanceTimer);
@@ -1745,10 +1747,12 @@
     }
   }
   // ---- Keep playing when the app is left (iPhone) ----
-  // The YouTube player stops as soon as the page goes to the background. An <audio>
-  // element does not, so when the page is hidden the sound is handed over to the audio of
-  // the same video (served by the relay) from the same second, and handed back when you return.
-  var bgAudio=$('bgAudio'),bgActive=false,bgVideoId='',bgUnlocked=false,bgEnabled=ls('bgAudio')!=='0';
+  // iOS stops the YouTube player as soon as the app goes to the background, and it will
+  // not let a page *start* sound while it is hidden. So while a video plays, its sound
+  // already comes from an <audio> element (the same video's audio, served by the relay)
+  // and the YouTube player is muted and kept in sync. Leaving the app only stops the
+  // picture; the sound was already playing and continues. Coming back syncs the picture.
+  var bgAudio=$('bgAudio'),bgVideoId='',bgUnlocked=false,bgEnabled=ls('bgAudio')!=='0',bgFailed={},bgMuted=false,bgAway=false;
   function silentWavUrl(){
     var rate=8000,n=800,buf=new ArrayBuffer(44+n*2),v=new DataView(buf);
     function str(o,t){for(var i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i))}
@@ -1757,59 +1761,109 @@
     str(36,'data');v.setUint32(40,n*2,true);
     return URL.createObjectURL(new Blob([buf],{type:'audio/wav'}));
   }
-  // iOS only lets a page start sound it was allowed to start by a tap, so the first tap
-  // anywhere quietly "unlocks" this audio element; it can then start on its own later.
+  // iOS lets a page start sound only from a tap. The first tap anywhere plays a short
+  // silent clip on this element; after that the element may start on its own.
   function unlockBgAudio(){
     if(bgUnlocked||!bgAudio||!bgEnabled)return;
     bgUnlocked=true;
+    if(bgVideoId)return;
     try{
-      bgAudio.src=silentWavUrl();bgAudio.muted=true;
+      bgAudio.src=silentWavUrl();
       var p=bgAudio.play();
-      var done=function(){try{bgAudio.pause()}catch(e){}bgAudio.muted=false};
-      if(p&&p.then)p.then(done,function(){bgUnlocked=false;bgAudio.muted=false});else done();
+      if(p&&p.then)p.then(function(){if(!bgVideoId)try{bgAudio.pause()}catch(e){}},function(){bgUnlocked=false});
     }catch(e){bgUnlocked=false}
   }
   ['click','touchend'].forEach(function(ev){document.addEventListener(ev,unlockBgAudio,{capture:true,passive:true})});
+  function bgActive(){return !!(bgAudio&&bgEnabled&&bgVideoId)}
+  function bgMute(on){bgMuted=on;cmd(on?'mute':'unMute')}
   function bgSetMeta(id){
-    if(!('mediaSession' in navigator)||typeof MediaMetadata==='undefined')return;
+    if(!('mediaSession' in navigator))return;
     try{
-      navigator.mediaSession.metadata=new MediaMetadata({title:title(id)||'',artist:'',artwork:[{src:'/api/thumb/'+id,sizes:'320x180',type:'image/jpeg'}]});
-      navigator.mediaSession.setActionHandler('play',function(){bgAudio.play()});
-      navigator.mediaSession.setActionHandler('pause',function(){bgAudio.pause()});
-      navigator.mediaSession.setActionHandler('nexttrack',function(){bgNext()});
-      navigator.mediaSession.setActionHandler('seekto',function(d){if(d&&Number.isFinite(d.seekTime))bgAudio.currentTime=d.seekTime});
+      if(typeof MediaMetadata!=='undefined')navigator.mediaSession.metadata=new MediaMetadata({title:title(id)||'',artist:'',artwork:[{src:'/api/thumb/'+id,sizes:'320x180',type:'image/jpeg'}]});
+      navigator.mediaSession.setActionHandler('play',function(){bgAudio.play();if(!document.hidden)cmd('playVideo')});
+      navigator.mediaSession.setActionHandler('pause',function(){bgAudio.pause();if(!document.hidden)cmd('pauseVideo')});
+      navigator.mediaSession.setActionHandler('nexttrack',function(){if(document.hidden)bgNext();else go(1)});
+      navigator.mediaSession.setActionHandler('previoustrack',null);
+      navigator.mediaSession.setActionHandler('seekto',function(d){if(d&&Number.isFinite(d.seekTime)){bgAudio.currentTime=d.seekTime;if(!document.hidden)seek(d.seekTime)}});
     }catch(e){}
   }
+  function bgLoad(id,at,autoplay){
+    bgVideoId=id;
+    bgAudio.src='/api/v1/audio/'+encodeURIComponent(id);
+    var startAt=Math.max(0,+at||0);
+    var setStart=function(){bgAudio.removeEventListener('loadedmetadata',setStart);if(startAt>0.5)try{bgAudio.currentTime=startAt}catch(e){}};
+    bgAudio.addEventListener('loadedmetadata',setStart);
+    bgSetMeta(id);
+    if(autoplay){var p=bgAudio.play();if(p&&p.catch)p.catch(function(){})}
+  }
+  function bgStop(){
+    if(!bgAudio)return;
+    bgVideoId='';try{bgAudio.pause();bgAudio.removeAttribute('src');bgAudio.load()}catch(e){}
+    if(bgMuted)bgMute(false);
+  }
+  // Called for every player state change while the app is open.
+  function bgOnState(s){
+    if(!bgAudio||document.hidden||bgAway)return;
+    var id=currentVideoId;
+    if(!bgEnabled||!id||bgFailed[id]){if(bgVideoId)bgStop();return}
+    if(s===1){
+      if(bgVideoId!==id)bgLoad(id,tcur,true);
+      else if(bgAudio.paused){if(Math.abs((bgAudio.currentTime||0)-tcur)>0.8)try{bgAudio.currentTime=tcur}catch(e){}var p=bgAudio.play();if(p&&p.catch)p.catch(function(){})}
+      else if(!bgMuted)bgMute(true);
+    }else if(s===2||s===0){
+      if(bgVideoId===id)try{bgAudio.pause()}catch(e){}
+    }else if(s===3){
+      if(bgVideoId===id)try{bgAudio.pause()}catch(e){}
+    }
+  }
+  // Keeps the sound on the picture while both run.
+  function bgSync(){
+    if(!bgActive()||document.hidden||bgAway||bgVideoId!==currentVideoId||bgAudio.paused||bgAudio.readyState<2)return;
+    if(Math.abs((bgAudio.currentTime||0)-tcur)>0.7)try{bgAudio.currentTime=tcur}catch(e){}
+  }
+  function bgSeek(t){if(bgActive()&&bgVideoId===currentVideoId)try{bgAudio.currentTime=t}catch(e){}}
   function bgNextId(){
     var list=customQueueActive?customQueueIds:ids,i=list.indexOf(bgVideoId);
     return i>=0&&i+1<list.length?list[i+1]:'';
   }
-  function bgPlay(id,at){
-    bgVideoId=id;
-    bgAudio.src='/api/v1/audio/'+encodeURIComponent(id)+(at>1?'#t='+Math.floor(at):'');
-    bgSetMeta(id);
-    var p=bgAudio.play();if(p&&p.catch)p.catch(function(){});
+  function bgNext(){
+    var n=autoplayEnabled?bgNextId():'';
+    if(n)bgLoad(n,0,true);else try{bgAudio.pause()}catch(e){}
   }
-  function bgNext(){var n=bgNextId();if(n)bgPlay(n,0);else{try{bgAudio.pause()}catch(e){}}}
-  function enterBgAudio(){
-    if(!bgEnabled||!bgAudio||bgActive||!currentVideoId||stage.hidden||!playing)return;
-    bgActive=true;bgPlay(currentVideoId,tcur||0);cmd('pauseVideo');
+  function bgLeave(){
+    if(!bgActive()||bgAway)return;
+    bgAway=true; // the picture stops by itself; the sound keeps going
   }
-  function leaveBgAudio(){
-    if(!bgActive)return;
-    bgActive=false;
-    var t=bgAudio.currentTime||0,wasPlaying=!bgAudio.paused,id=bgVideoId;
-    try{bgAudio.pause()}catch(e){}
-    if(id&&id!==currentVideoId)cmd('loadVideoById',[id,t]);
-    else if(t>1)seek(t);
-    if(wasPlaying){playing=true;cmd('playVideo')}
+  function bgReturn(){
+    if(!bgAway)return;
+    bgAway=false;
+    if(!bgActive())return;
+    var t=bgAudio.currentTime||0,soundPlaying=!bgAudio.paused,id=bgVideoId;
+    if(id!==currentVideoId){cmd('loadVideoById',[id,t]);bgMute(true)}
+    else seek(t);
+    if(soundPlaying){playing=true;cmd('playVideo')}else{playing=false;cmd('pauseVideo')}
     updatePlayButton();
   }
   if(bgAudio){
-    bgAudio.addEventListener('ended',function(){if(bgActive)bgNext()});
-    document.addEventListener('visibilitychange',function(){if(document.hidden)enterBgAudio();else leaveBgAudio()});
-    window.addEventListener('pagehide',enterBgAudio);
-    window.addEventListener('pageshow',leaveBgAudio);
+    // The YouTube player is muted only once the audio really plays, so a video whose
+    // audio cannot load never goes silent.
+    bgAudio.addEventListener('playing',function(){
+      if(!bgVideoId||document.hidden||bgAway)return;
+      if(bgVideoId===currentVideoId){
+        if(Math.abs((bgAudio.currentTime||0)-tcur)>0.7)try{bgAudio.currentTime=tcur}catch(e){}
+        if(!playing){try{bgAudio.pause()}catch(e){}return}
+        bgMute(true);
+      }
+    });
+    bgAudio.addEventListener('ended',function(){if(bgAway||document.hidden)bgNext()});
+    bgAudio.addEventListener('error',function(){
+      if(!bgVideoId)return;
+      // No audio for this video: give the sound back to the YouTube player.
+      bgFailed[bgVideoId]=true;bgVideoId='';bgMute(false);
+    });
+    document.addEventListener('visibilitychange',function(){if(document.hidden)bgLeave();else bgReturn()});
+    window.addEventListener('pagehide',bgLeave);
+    window.addEventListener('pageshow',bgReturn);
   }
   function updateBgAudioControl(){
     var b=$('bgAudioToggle');if(!b)return;
@@ -1818,7 +1872,7 @@
   }
   if($('bgAudioToggle'))$('bgAudioToggle').addEventListener('click',function(){
     bgEnabled=!bgEnabled;ls('bgAudio',bgEnabled?'1':'0');updateBgAudioControl();
-    if(bgEnabled)bgUnlocked=false,unlockBgAudio();else if(bgActive)leaveBgAudio();
+    if(bgEnabled){bgUnlocked=false;unlockBgAudio();if(playing)bgOnState(1)}else bgStop();
   });
   updateBgAudioControl();
   initInfiniteScroll();
@@ -1887,7 +1941,7 @@
 // nothing else; it cannot create HTML or script text.
 (function registerServiceWorker(){
   if(!('serviceWorker' in navigator))return;
-  var swUrl='sw.js?v=78';
+  var swUrl='sw.js?v=79';
   if(window.trustedTypes&&window.trustedTypes.createPolicy){
     try{
       swUrl=window.trustedTypes.createPolicy('mtube-sw',{createScriptURL:function(value){
