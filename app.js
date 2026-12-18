@@ -1874,8 +1874,13 @@
     bgAudio.addEventListener('ended',function(){if(bgAway||document.hidden)bgNext()});
     bgAudio.addEventListener('error',function(){
       if(!bgVideoId)return;
-      // No audio for this video: give the sound back to the YouTube player.
+      // No audio for this video: give the sound and the lock-screen controls back to the
+      // YouTube player, so its own Now Playing controls keep working.
       bgFailed[bgVideoId]=true;bgVideoId='';bgMute(false);
+      if('mediaSession' in navigator){try{
+        navigator.mediaSession.metadata=null;
+        ['play','pause','nexttrack','previoustrack','seekto'].forEach(function(a){navigator.mediaSession.setActionHandler(a,null)});
+      }catch(e){}}
     });
     document.addEventListener('visibilitychange',function(){if(document.hidden)bgLeave();else bgReturn()});
     window.addEventListener('pagehide',bgLeave);
