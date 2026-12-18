@@ -1,6 +1,6 @@
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { handleApiRequest, resetRelayState } from "../functions/_lib/relay.js";
+import { handleApiRequest, resetRelayState, setSpokenLanguageCheck } from "../functions/_lib/relay.js";
 
 const SITE = "https://cloude-test.pages.dev";
 const originalFetch = globalThis.fetch;
@@ -16,7 +16,10 @@ const INVIDIOUS_HOSTS = [
 const VIDEO_FIELDS = "videoId,title,author,lengthSeconds,genre,keywords,storyboards,recommendedVideos(videoId,title,author,lengthSeconds,viewCount,viewCountText,publishedText)";
 const VIDEO_PATH = "/api/v1/videos/dQw4w9WgXcQ?fields=" + VIDEO_FIELDS + "&hl=en&region=JO";
 
-beforeEach(() => resetRelayState());
+beforeEach(() => {
+  resetRelayState();
+  setSpokenLanguageCheck(false);
+});
 
 function request(path, headers = {}, base = SITE) {
   return new Request(base + path, { headers: { "Sec-Fetch-Site": "same-origin", ...headers } });

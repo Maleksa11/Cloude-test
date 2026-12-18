@@ -974,7 +974,6 @@
   function relatedOf(id){
     var tail='hl=en&region='+DEFAULT_REGION,base='/api/v1/videos/'+encodeURIComponent(id);
     function pick(d){var a=d&&d.recommendedVideos;return Array.isArray(a)?a.filter(function(v){return v&&validVideoId(v.videoId)&&v.title}).map(normItem):[]}
-    if(videoInfoCache[id]){var c=pick(videoInfoCache[id]);if(c.length)return Promise.resolve(c)}
     return apiGet(base+'?fields=recommendedVideos(videoId,title,author,lengthSeconds,viewCount,viewCountText,publishedText)&'+tail,function(data){return !!(data&&Array.isArray(data.recommendedVideos))}).then(pick);
   }
   function searchQ(q,page){
@@ -988,6 +987,10 @@
       return data.items.filter(isSearchVideo).map(normItem);
     });
   }
+  function feedSource(p,page){
+    if(p.rel)return page>1?Promise.resolve([]):relatedOf(p.rel);
+    return searchQ(p.q,page);
+  }
   function planFor(h,rotation){
     rotation=Math.max(1,+rotation||1);
     if(!h.length){
@@ -995,14 +998,23 @@
       topics=topics.slice(shift).concat(topics.slice(0,shift));
       return topics.slice(0,4).map(function(t){return {slots:Math.round(FEED_N/4),q:t[1]}});
     }
-    var cl=cluster(h).sort(function(a,b){return b.w-a.w}).slice(0,4),sum=cl.reduce(function(x,c){return x+c.w},0)||1;
-    return cl.map(function(c){
+    // Two sources of "videos like what you watched":
+    //  - YouTube's own related videos for two recent videos (rotating through the last six),
+    //  - searches built from the strongest interest clusters in your history.
+    var plan=[],recent=h.slice(0,6),pickA=(rotation-1)%recent.length,pickB=(pickA+1)%recent.length;
+    [pickA,pickB].forEach(function(k,n){
+      if(n&&k===pickA)return;
+      plan.push({slots:Math.round(FEED_N*0.22),rel:recent[k].i});
+    });
+    var cl=cluster(h).sort(function(a,b){return b.w-a.w}).slice(0,3),sum=cl.reduce(function(x,c){return x+c.w},0)||1;
+    var searchSlots=FEED_N-plan.reduce(function(x,p){return x+p.slots},0);
+    return plan.concat(cl.map(function(c){
       var seed=h.filter(function(e){return e.i===c.m[0].i})[0]||h[0],terms=[];
       wordsOf(seed.t).slice(0,5).forEach(function(w){if(terms.indexOf(w)<0)terms.push(w)});
       (seed.k||[]).slice(0,3).forEach(function(w){wordsOf(w).forEach(function(x){if(terms.indexOf(x)<0&&terms.length<7)terms.push(x)})});
       var query=terms.slice(0,7).join(' ')||seed.t||seed.a||'YouTube';
-      return {slots:Math.max(5,Math.round(FEED_N*c.w/sum)),q:query};
-    });
+      return {slots:Math.max(4,Math.round(searchSlots*c.w/sum)),q:query};
+    }));
   }
   function mergeFeed(plan,lists,h,excluded){
     var watched={},authors={},blocked=excluded||Object.create(null);
@@ -1096,7 +1108,7 @@
     feedLoading=true;setMoreLoading('feed',true,loadingLabel||tr('loadingMore'));
     if(!append)setFeedRefreshBusy(true);
     var h=feedHistory(),excluded=forceFresh?recentFeedSet():null;
-    var collected=feedPlan.map(function(){return []}),feedErrors=[],pagesTried=0,maxExtraPages=forceFresh?2:0;
+    var collected=feedPlan.map(function(){return []}),feedErrors=[],pagesTried=0,maxExtraPages=forceFresh?2:0,drawnEarly=false;
     function requestPage(targetPage){
       // Query feed topics one at a time so a new page load does not burst the
       // public providers with four simultaneous requests from one Worker.
@@ -1105,13 +1117,19 @@
         // One failed topic must not take the whole page down: retry it once, and if it
         // still fails carry on with the remaining topics so the page shows what it can.
         function attempt(tries){
-          return searchQ(feedPlan[index].q,targetPage).catch(function(err){
+          return feedSource(feedPlan[index],targetPage).catch(function(err){
             if(tries<1&&seq===feedSeq)return new Promise(function(r){setTimeout(r,700)}).then(function(){return attempt(tries+1)});
             throw err;
           });
         }
         return attempt(0).then(function(list){
           if(Array.isArray(list))collected[index]=collected[index].concat(list);
+          // Show the first fresh videos as soon as one source answers, instead of waiting
+          // for every source; the rest are added below when they arrive.
+          if(!append&&!drawnEarly&&seq===feedSeq){
+            var partial=mergeFeed(feedPlan,collected,h,excluded);
+            if(partial.length>=6){drawFeed(partial);drawnEarly=true}
+          }
         }).catch(function(err){
           feedErrors.push(err);
         }).then(function(){
@@ -1149,37 +1167,47 @@
         return;
       }
       var added=0;
-      if(append)added=appendFeedItems(items);else{drawFeed(items);added=items.length}
+      if(append||drawnEarly)added=appendFeedItems(items);else{drawFeed(items);added=items.length}
       feedPage=result.page;
       feedHasMore=result.lists.some(function(a){return a.length>0})&&(!append||added>0);
       feedLoading=false;setMoreLoading('feed',false);
       if(!append)setFeedRefreshBusy(false);
       recheckSentinel('feedSentinel');
-      if(!items.length&&!lastFeed.length)feedMsg(tr('feedFail')+(result.errors&&result.errors.length?' ('+apiErrorText(result.errors[0])+')':''));
-      else if(!privacyMode&&!append&&items.length){
-        try{ls('feed',JSON.stringify({ts:Date.now(),sig:feedSig(feedHistory()),items:items}))}catch(e){}
+      if(!items.length&&!lastFeed.length){
+        if(feedFallback&&feedFallback.length)drawFeed(feedFallback);
+        else feedMsg(tr('feedFail')+(result.errors&&result.errors.length?' ('+apiErrorText(result.errors[0])+')':''));
+      }
+      else if(!privacyMode&&!append&&lastFeed.length){
+        try{ls('feed',JSON.stringify({ts:Date.now(),sig:feedSig(feedHistory()),items:lastFeed.slice(0,FEED_N)}))}catch(e){}
       }
     }).catch(function(err){
       if(seq!==feedSeq)return;
       feedLoading=false;setMoreLoading('feed',false);
       if(!append)setFeedRefreshBusy(false);
-      if(!lastFeed.length)feedMsg(tr('feedFail')+' ('+apiErrorText(err)+')');
+      if(!lastFeed.length){
+        if(feedFallback&&feedFallback.length)drawFeed(feedFallback);
+        else feedMsg(tr('feedFail')+' ('+apiErrorText(err)+')');
+      }
     });
   }
   function loadMoreFeed(){
     if(feedLoading||!feedHasMore||!feedPlan.length||!$('feedWrap')||$('feedWrap').hidden)return;
     fetchFeedPage(feedPage+1,feedSeq,true,tr('loadingMore'),false);
   }
+  var feedFallback=null;
   function renderHome(force){
-    var h=feedHistory(),cache=force||privacyMode?null:readFeed(),seq=++feedSeq;
+    // Every visit builds a fresh page, leaving out the videos shown last time. The saved
+    // page from last time is only used if nothing fresh can be loaded (for example offline).
+    var h=feedHistory(),cache=privacyMode?null:readFeed(),seq=++feedSeq;
     feedLoading=false;setMoreLoading('feed',false);feedHasMore=true;feedPage=1;feedSeen=Object.create(null);
-    if(force){lastFeed=[];browseItems=[]}
-    if(!force&&cache&&cache.items.length)drawFeed(cache.items);else drawSkeleton();
+    feedFallback=cache&&cache.items.length?cache.items:null;
+    lastFeed=[];browseItems=[];
+    drawSkeleton();
     feedCursor=(+ls('feedCursor')||0)+1;ls('feedCursor',String(feedCursor));
     var rotation=((feedCursor-1)%4)+1;
     feedPlan=planFor(h,rotation);
     feedNextPages=Object.create(null);
-    fetchFeedPage(1,seq,false,force?tr('refreshingFeed'):tr('loadingFeed'),!!force);
+    fetchFeedPage(1,seq,false,force?tr('refreshingFeed'):tr('loadingFeed'),true);
   }
   function drawSkeleton(){
     var f=$('feed');f.textContent='';
@@ -1745,7 +1773,7 @@
 // nothing else; it cannot create HTML or script text.
 (function registerServiceWorker(){
   if(!('serviceWorker' in navigator))return;
-  var swUrl='sw.js?v=72';
+  var swUrl='sw.js?v=73';
   if(window.trustedTypes&&window.trustedTypes.createPolicy){
     try{
       swUrl=window.trustedTypes.createPolicy('mtube-sw',{createScriptURL:function(value){
