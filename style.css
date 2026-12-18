@@ -683,3 +683,5 @@ body{overscroll-behavior-x:none;touch-action:pan-y}
 #b-autoplay.on .autoplay-track{background:rgba(255,68,104,.3);border-color:rgba(255,68,104,.65)}
 #b-autoplay.on .autoplay-thumb{transform:translateX(12px);background:#ff4468}
 #b-autoplay:focus-visible{outline:2px solid #ff6684;outline-offset:3px}
+
+.vmeta small.why{color:#7fb2ff;font-size:11px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}

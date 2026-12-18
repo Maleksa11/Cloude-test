@@ -31,7 +31,7 @@ const PROVIDER_TIMEOUT_MS = 4000;
 const STORYBOARD_PROVIDER_TIMEOUT_MS = 4500;
 const RELAY_DEADLINE_MS = 20500;
 const HEALTHCHECK_TIMEOUT_MS = 6000;
-const RELAY_VERSION = "advanced-worker-v14";
+const RELAY_VERSION = "advanced-worker-v15";
 
 // ---------------------------------------------------------------------------
 // Privacy budget for third-party providers.
@@ -1209,6 +1209,11 @@ async function proxyPipedVideo(videoId, includeStoryboards = true, region = "JO"
   }
 
   const metadataAvailable = !!result.ok;
+  // A related-videos request with no provider answer must fail, not return an empty list,
+  // so the app retries it instead of silently dropping the part of "For you" built on it.
+  if (!includeStoryboards && !metadataAvailable) {
+    return jsonResponse({ error: "Recommendations are temporarily unavailable.", ...publicDiagnostics("providers", result.failures) }, 503);
+  }
   const metadata = metadataAvailable ? result.data : {};
   if (!metadataAvailable) {
     console.warn("[MTube relay] Piped video metadata unavailable; retaining independent storyboard result:", result.failures);

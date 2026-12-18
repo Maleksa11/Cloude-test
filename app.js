@@ -11,7 +11,7 @@
   };
   function tr(k){return L.en[k]}
   Object.assign(L.en,{searchPh:'Search…',searching:'Searching…',ph:'Paste a video or playlist link',paste:'Paste',go:'Play',
-    forYou:'For you',popular:'Popular picks',recent:'Recently watched',feedHint:'Watch a few videos and this page will learn what you like.',feedHintOff:'Personalized feed is off, so these are general picks. Switch it on in More options to get videos based on what you watch.',
+    forYou:'For you',because:'Because you watched:',stale:'Could not refresh right now, so this is your last page.',popular:'Popular picks',recent:'Recently watched',feedHint:'Watch a few videos and this page will learn what you like.',feedHintOff:'Personalized feed is off, so these are general picks. Switch it on in More options to get videos based on what you watch.',
     feedFail:'Could not load videos right now.',retry:'Try again',views:'views',results:'Results',clearHist:'Clear my history',
     clearAsk:'Clear your watch history on this device?',historyMore:'Show more',historyLess:'Show less',install:'Install as an app',refresh:'Refresh',
     loadingMore:'Loading more videos…',loadingFeed:'Loading videos…',refreshingFeed:'Finding fresh videos…',
@@ -819,7 +819,9 @@
     var meta=document.createElement('span');meta.className='vmeta';
     var tt=document.createElement('b');tt.textContent=it.t||tr('video');
     var sm=document.createElement('small');sm.textContent=[it.a,viewsText(it.v),it.p].filter(Boolean).join(' • ');
-    meta.appendChild(tt);meta.appendChild(sm);b.appendChild(th);b.appendChild(meta);
+    meta.appendChild(tt);meta.appendChild(sm);
+    if(it.w){var why=document.createElement('small');why.className='why';why.textContent=tr('because')+' '+it.w;meta.appendChild(why)}
+    b.appendChild(th);b.appendChild(meta);
     b.addEventListener('click',function(){playFrom(list,b.dataset.videoId)});
     return b;
   }
@@ -980,7 +982,7 @@
     page=Math.max(1,+page||1);
     var cursor=page>1?(feedNextPages[q]||''):'';
     if(page>1&&!cursor)return Promise.resolve([]);
-    var path='/api/v1/search?q='+encodeURIComponent(q)+'&type=video&page='+page+'&region='+DEFAULT_REGION+'&hl=en';
+    var path='/api/v1/search?q='+encodeURIComponent(q)+'&type=video&page='+page+'&region='+DEFAULT_REGION+'&hl='+searchLanguageForQuery(q);
     if(cursor)path+='&nextpage='+encodeURIComponent(cursor);
     return apiGet(path,function(data){return !!(data&&Array.isArray(data.items)&&(data.nextPage===null||typeof data.nextPage==='string'))},14000).then(function(data){
       feedNextPages[q]=typeof data.nextPage==='string'?data.nextPage:'';
@@ -988,9 +990,13 @@
     });
   }
   function feedSource(p,page){
-    if(p.rel)return page>1?Promise.resolve([]):relatedOf(p.rel);
-    return searchQ(p.q,page);
+    var load=p.rel?(page>1?Promise.resolve([]):relatedOf(p.rel)):searchQ(p.q,page);
+    return load.then(function(list){
+      (list||[]).forEach(function(x){x.w=p.why||''});
+      return list;
+    });
   }
+  function whyText(e){return String(e&&e.t||'').replace(/\s+/g,' ').trim().slice(0,70)}
   function planFor(h,rotation){
     rotation=Math.max(1,+rotation||1);
     if(!h.length){
@@ -1005,13 +1011,13 @@
     //  4. up to two searches for your strongest recent interests.
     // Interest fades with time (half-life three days), so new viewing quickly takes over.
     var weighted=h.slice(0,40).map(function(e){return {e:e,w:interestWeight(e)}});
-    var plan=[{slots:Math.round(FEED_N*0.3),rel:h[0].i}];
-    if(h[1])plan.push({slots:Math.round(FEED_N*0.2),rel:h[1].i});
+    var plan=[{slots:Math.round(FEED_N*0.3),rel:h[0].i,why:whyText(h[0])}];
+    if(h[1])plan.push({slots:Math.round(FEED_N*0.2),rel:h[1].i,why:whyText(h[1])});
     var pool=weighted.slice(2,20);
     if(pool.length){
       var total=pool.reduce(function(x,p){return x+p.w},0),r=pseudoRandom(rotation)*total,pick=pool[0];
       for(var k=0;k<pool.length;k++){r-=pool[k].w;if(r<=0){pick=pool[k];break}}
-      plan.push({slots:Math.round(FEED_N*0.15),rel:pick.e.i});
+      plan.push({slots:Math.round(FEED_N*0.15),rel:pick.e.i,why:whyText(pick.e)});
     }
     var searchSlots=Math.max(6,FEED_N-plan.reduce(function(x,p){return x+p.slots},0));
     var cl=cluster(h).sort(function(a,b){return b.w-a.w}).slice(0,h.length>1?2:1),sum=cl.reduce(function(x,c){return x+c.w},0)||1;
@@ -1020,7 +1026,7 @@
       wordsOf(seed.t).slice(0,5).forEach(function(w){if(terms.indexOf(w)<0)terms.push(w)});
       (seed.k||[]).slice(0,3).forEach(function(w){wordsOf(w).forEach(function(x){if(terms.indexOf(x)<0&&terms.length<7)terms.push(x)})});
       var query=terms.slice(0,6).join(' ')||seed.t||seed.a||'YouTube';
-      return {slots:Math.max(4,Math.round(searchSlots*c.w/sum)),q:query};
+      return {slots:Math.max(4,Math.round(searchSlots*c.w/sum)),q:query,why:whyText(seed)};
     }));
   }
   // How much one watched video says about your current taste: recent, watched through,
@@ -1050,7 +1056,7 @@
       if(best<0)break;
       var c=cols[best],x=c.arr[c.pos++];c.left--;
       if(seen[x.id])continue;if((perAuthor[x.a]||0)>=3)continue;
-      seen[x.id]=1;perAuthor[x.a]=(perAuthor[x.a]||0)+1;out.push({id:x.id,t:x.t,a:x.a,v:x.v,l:x.l,p:x.p});
+      seen[x.id]=1;perAuthor[x.a]=(perAuthor[x.a]||0)+1;out.push({id:x.id,t:x.t,a:x.a,v:x.v,l:x.l,p:x.p,w:x.w||''});
     }
     return out;
   }
@@ -1068,7 +1074,7 @@
         clean.push({
           id:item.id,t:safeStoredString(item.t,300),a:safeStoredString(item.a,120),
           v:safeStoredNumber(item.v,0,9007199254740991,0),l:safeStoredNumber(item.l,0,1000000000,0),
-          p:safeStoredString(item.p,100)
+          p:safeStoredString(item.p,100),w:safeStoredString(item.w,80)
         });
       }
       return clean.length?{ts:safeStoredNumber(f.ts,0,8640000000000000,0),sig:safeStoredString(f.sig,512),items:clean}:null;
@@ -1179,7 +1185,7 @@
       if(!append)setFeedRefreshBusy(false);
       recheckSentinel('feedSentinel');
       if(!items.length&&!lastFeed.length){
-        if(feedFallback&&feedFallback.length)drawFeed(feedFallback);
+        if(feedFallback&&feedFallback.length){drawFeed(feedFallback);showStaleNotice()}
         else feedMsg(tr('feedFail')+(result.errors&&result.errors.length?' ('+apiErrorText(result.errors[0])+')':''));
       }
       else if(!privacyMode&&!append&&lastFeed.length){
@@ -1190,7 +1196,7 @@
       feedLoading=false;setMoreLoading('feed',false);
       if(!append)setFeedRefreshBusy(false);
       if(!lastFeed.length){
-        if(feedFallback&&feedFallback.length)drawFeed(feedFallback);
+        if(feedFallback&&feedFallback.length){drawFeed(feedFallback);showStaleNotice()}
         else feedMsg(tr('feedFail')+' ('+apiErrorText(err)+')');
       }
     });
@@ -1200,6 +1206,7 @@
     fetchFeedPage(feedPage+1,feedSeq,true,tr('loadingMore'),false);
   }
   var feedFallback=null;
+  function showStaleNotice(){var n=$('feedHint');n.textContent=tr('stale');n.hidden=false}
   function renderHome(force){
     // Every visit builds a fresh page, leaving out the videos shown last time. The saved
     // page from last time is only used if nothing fresh can be loaded (for example offline).
@@ -1781,7 +1788,7 @@
 // nothing else; it cannot create HTML or script text.
 (function registerServiceWorker(){
   if(!('serviceWorker' in navigator))return;
-  var swUrl='sw.js?v=75';
+  var swUrl='sw.js?v=76';
   if(window.trustedTypes&&window.trustedTypes.createPolicy){
     try{
       swUrl=window.trustedTypes.createPolicy('mtube-sw',{createScriptURL:function(value){
