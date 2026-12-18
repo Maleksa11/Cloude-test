@@ -599,6 +599,7 @@ test("audio route streams the best AAC stream with Range support and never follo
   globalThis.fetch = async (url, init) => {
     const target = new URL(String(url));
     fetched.push(target.hostname);
+    if (target.hostname === "www.youtube.com") return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
     if (target.pathname.startsWith("/streams/")) {
       return new Response(JSON.stringify({
         title: "x",
@@ -646,6 +647,7 @@ test("audio route refuses when only a foreign host is offered", async () => {
   globalThis.fetch = async (url) => {
     const target = new URL(String(url));
     fetched.push(target.hostname);
+    if (!target.pathname.startsWith("/streams/")) return new Response("no", { status: 404 });
     return new Response(JSON.stringify({ audioStreams: [{ url: "https://169.254.169.254/latest", mimeType: "audio/mp4", bitrate: 128000 }] }),
       { status: 200, headers: { "Content-Type": "application/json" } });
   };
@@ -1097,8 +1099,8 @@ test("public health route is static and never contacts a provider", async () => 
   try {
     const response = await onRequest(context("/api/health", { Origin: SITE }));
     assert.equal(response.status, 200);
-    assert.equal(response.headers.get("X-MTube-Relay"), "advanced-worker-v16");
-    assert.deepEqual(await response.json(), { function: "ok", version: "advanced-worker-v16" });
+    assert.equal(response.headers.get("X-MTube-Relay"), "advanced-worker-v17");
+    assert.deepEqual(await response.json(), { function: "ok", version: "advanced-worker-v17" });
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1138,7 +1140,7 @@ test("Piped health probe calls only the fixed public API allowlist", async () =>
     const response = await handleApiRequest(healthRequest({ "X-Health-Token": HEALTH_ENV.HEALTH_TOKEN }), HEALTH_ENV);
     const data = await response.json();
     assert.equal(response.status, 200);
-    assert.equal(data.version, "advanced-worker-v16");
+    assert.equal(data.version, "advanced-worker-v17");
     assert.equal(data.probe, "piped-search");
     assert.equal(data.providers.length, PIPED_TEST_HOSTS.length);
     assert.equal(data.providers.every((provider) => provider.search && provider.results === 1), true);

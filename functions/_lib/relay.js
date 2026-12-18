@@ -31,7 +31,7 @@ const PROVIDER_TIMEOUT_MS = 4000;
 const STORYBOARD_PROVIDER_TIMEOUT_MS = 4500;
 const RELAY_DEADLINE_MS = 20500;
 const HEALTHCHECK_TIMEOUT_MS = 6000;
-const RELAY_VERSION = "advanced-worker-v16";
+const RELAY_VERSION = "advanced-worker-v17";
 
 // ---------------------------------------------------------------------------
 // Privacy budget for third-party providers.
@@ -1187,7 +1187,232 @@ function boardsFromPreviewFrames(frames, videoId) {
   return normalizeStoryboardBoards(boards, videoId);
 }
 
+// ---------------------------------------------------------------------------
+// YouTube's own "up next" list. Piped instances fail for most videos now, so the
+// related videos come straight from YouTube's web API (the same list YouTube shows
+// beside a video). The request is made by this worker: no visitor IP, cookie or
+// header is forwarded, only the video ID.
+// ---------------------------------------------------------------------------
+const YT_WEB_VERSION = "2.20251210.01.00";
+const YT_NEXT_TIMEOUT_MS = 7000;
+const YT_RELATED_TTL_MS = 30 * 60 * 1000;
+const ytRelatedCache = new Map();
+const ytRelatedPending = new Map();
+
+function ytText(value) {
+  if (!value) return "";
+  if (typeof value === "string") return value;
+  if (typeof value.simpleText === "string") return value.simpleText;
+  if (typeof value.content === "string") return value.content;
+  if (Array.isArray(value.runs)) return value.runs.map((r) => (r && r.text) || "").join("");
+  return "";
+}
+
+function parseClock(text) {
+  const m = /^(\d{1,3}):(\d{2})(?::(\d{2}))?$/.exec(String(text || "").trim());
+  if (!m) return 0;
+  return m[3] !== undefined ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : Number(m[1]) * 60 + Number(m[2]);
+}
+
+function parseViewCount(text) {
+  const m = /([\d.,]+)\s*([KMB])?/i.exec(String(text || ""));
+  if (!m) return 0;
+  const n = Number(m[1].replace(/,/g, ""));
+  const mult = { k: 1e3, m: 1e6, b: 1e9 }[String(m[2] || "").toLowerCase()] || 1;
+  return Number.isFinite(n) ? Math.round(n * mult) : 0;
+}
+
+function findClockText(node, depth = 0) {
+  if (!node || typeof node !== "object" || depth > 12) return "";
+  if (typeof node.text === "string" && /^\d{1,3}:\d{2}(?::\d{2})?$/.test(node.text.trim())) return node.text.trim();
+  for (const key of Object.keys(node)) {
+    const found = findClockText(node[key], depth + 1);
+    if (found) return found;
+  }
+  return "";
+}
+
+function videoFromCompact(r) {
+  if (!r || !VIDEO_ID.test(String(r.videoId || ""))) return null;
+  const views = ytText(r.viewCountText) || ytText(r.shortViewCountText);
+  return {
+    videoId: r.videoId,
+    title: ytText(r.title).slice(0, 300),
+    author: (ytText(r.longBylineText) || ytText(r.shortBylineText)).slice(0, 120),
+    lengthSeconds: parseClock(ytText(r.lengthText)),
+    viewCount: parseViewCount(views),
+    viewCountText: String(parseViewCount(views) || ""),
+    publishedText: ytText(r.publishedTimeText).slice(0, 60)
+  };
+}
+
+function videoFromLockup(r) {
+  if (!r || String(r.contentType || "") !== "LOCKUP_CONTENT_TYPE_VIDEO" || !VIDEO_ID.test(String(r.contentId || ""))) return null;
+  const meta = r.metadata && r.metadata.lockupMetadataViewModel;
+  if (!meta) return null;
+  const rows = (meta.metadata && meta.metadata.contentMetadataViewModel && meta.metadata.contentMetadataViewModel.metadataRows) || [];
+  const parts = rows.map((row) => (Array.isArray(row && row.metadataParts) ? row.metadataParts : []).map((part) => ytText(part && part.text)));
+  const author = (parts[0] && parts[0][0]) || "";
+  const second = parts[1] || [];
+  const views = second.find((t) => /view|watching/i.test(t)) || "";
+  const published = second.find((t) => /ago|streamed|premiered/i.test(t)) || "";
+  return {
+    videoId: r.contentId,
+    title: ytText(meta.title).slice(0, 300),
+    author: author.slice(0, 120),
+    lengthSeconds: parseClock(findClockText(r.contentImage)),
+    viewCount: parseViewCount(views),
+    viewCountText: String(parseViewCount(views) || ""),
+    publishedText: published.slice(0, 60)
+  };
+}
+
+function collectYouTubeVideos(node, out, seen, depth = 0) {
+  if (!node || typeof node !== "object" || depth > 30 || out.length >= 60) return;
+  if (Array.isArray(node)) { for (const item of node) collectYouTubeVideos(item, out, seen, depth + 1); return; }
+  const video = node.compactVideoRenderer ? videoFromCompact(node.compactVideoRenderer)
+    : node.lockupViewModel ? videoFromLockup(node.lockupViewModel)
+    : node.videoRenderer ? videoFromCompact(node.videoRenderer) : null;
+  if (video) {
+    if (video.title && !seen.has(video.videoId)) { seen.add(video.videoId); out.push(video); }
+    return;
+  }
+  for (const key of Object.keys(node)) collectYouTubeVideos(node[key], out, seen, depth + 1);
+}
+
+async function fetchYouTubeNextUncached(videoId) {
+  const body = JSON.stringify({
+    context: { client: { clientName: "WEB", clientVersion: YT_WEB_VERSION, hl: "en", gl: "US" } },
+    videoId,
+    contentCheckOk: true,
+    racyCheckOk: true
+  });
+  return timedFetch("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", {
+    method: "POST",
+    headers: new Headers({
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+      "Accept-Language": "en-US,en;q=0.9",
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      "X-YouTube-Client-Name": "1",
+      "X-YouTube-Client-Version": YT_WEB_VERSION,
+      "Origin": "https://www.youtube.com"
+    }),
+    body,
+    redirect: "error"
+  }, YT_NEXT_TIMEOUT_MS, async (response) => {
+    if (!response.ok) return { error: "http-" + response.status };
+    const text = await response.text();
+    if (!text || text.length > 6000000) return { error: "size" };
+    let data;
+    try { data = JSON.parse(text); } catch { return { error: "json" }; }
+    const watch = data && data.contents && data.contents.twoColumnWatchNextResults;
+    const out = [], seen = new Set([videoId]);
+    collectYouTubeVideos(watch && watch.secondaryResults, out, seen);
+    let title = "", author = "";
+    const primary = watch && watch.results && watch.results.results && watch.results.results.contents;
+    if (Array.isArray(primary)) {
+      for (const item of primary) {
+        if (item && item.videoPrimaryInfoRenderer) title = ytText(item.videoPrimaryInfoRenderer.title);
+        const owner = item && item.videoSecondaryInfoRenderer && item.videoSecondaryInfoRenderer.owner;
+        if (owner && owner.videoOwnerRenderer) author = ytText(owner.videoOwnerRenderer.title);
+      }
+    }
+    if (!out.length) return { error: "no-related", title, author };
+    return { related: out, title, author };
+  });
+}
+
+async function fetchYouTubeNext(videoId) {
+  const hit = ytRelatedCache.get(videoId);
+  if (hit && Date.now() - hit.at < YT_RELATED_TTL_MS) return hit.value;
+  if (ytRelatedPending.has(videoId)) return ytRelatedPending.get(videoId);
+  const job = (async () => {
+    let value;
+    try { value = await fetchYouTubeNextUncached(videoId); }
+    catch (error) { value = { error: error && error.name === "AbortError" ? "timeout" : "fetch" }; }
+    if (value && value.related) {
+      if (ytRelatedCache.size >= 1000) ytRelatedCache.delete(ytRelatedCache.keys().next().value);
+      ytRelatedCache.set(videoId, { at: Date.now(), value });
+    }
+    return value;
+  })().finally(() => ytRelatedPending.delete(videoId));
+  ytRelatedPending.set(videoId, job);
+  return job;
+}
+
+// Audio for background playback: YouTube's player API with app clients that return
+// direct media URLs. Tried in order; the first playable answer wins.
+const YT_PLAYER_CLIENTS = [
+  { name: "ANDROID_VR", id: "28", version: "1.62.27",
+    extra: { deviceMake: "Oculus", deviceModel: "Quest 3", androidSdkVersion: 32, osName: "Android", osVersion: "12L" },
+    ua: "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip" },
+  { name: "IOS", id: "5", version: "20.10.4",
+    extra: { deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.2.22D82" },
+    ua: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)" },
+  { name: "ANDROID", id: "3", version: "20.10.38",
+    extra: { androidSdkVersion: 30, osName: "Android", osVersion: "11" },
+    ua: "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip" }
+];
+
+async function fetchYouTubeAudioWith(videoId, client) {
+  return timedFetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
+    method: "POST",
+    headers: new Headers({
+      "Content-Type": "application/json",
+      "User-Agent": client.ua,
+      "X-YouTube-Client-Name": client.id,
+      "X-YouTube-Client-Version": client.version,
+      "Origin": "https://www.youtube.com"
+    }),
+    body: JSON.stringify({
+      context: { client: { clientName: client.name, clientVersion: client.version, hl: "en", gl: "US", ...client.extra } },
+      videoId, contentCheckOk: true, racyCheckOk: true
+    }),
+    redirect: "error"
+  }, 6000, async (response) => {
+    if (!response.ok) return { error: client.name + ":http-" + response.status };
+    const text = await response.text();
+    if (text.length > 4000000) return { error: client.name + ":size" };
+    let data;
+    try { data = JSON.parse(text); } catch { return { error: client.name + ":json" }; }
+    const status = String((data.playabilityStatus && data.playabilityStatus.status) || "");
+    if (status !== "OK") return { error: client.name + ":" + status.slice(0, 30) };
+    const formats = (data.streamingData && data.streamingData.adaptiveFormats) || [];
+    const audio = formats.filter((f) => f && typeof f.url === "string" && /^audio\/mp4/i.test(String(f.mimeType || "")) &&
+      !/dubbed|descriptive|secondary/i.test(String((f.audioTrack && f.audioTrack.displayName) || "") + (f.audioTrack && f.audioTrack.isAutoDubbed ? " dubbed" : "")) &&
+      isAllowedAudioUrl(f.url));
+    if (!audio.length) return { error: client.name + ":no-audio" };
+    audio.sort((a, b) => (Number(a.itag) === 140 ? -1 : 0) - (Number(b.itag) === 140 ? -1 : 0) || (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
+    const chosen = audio[0];
+    return { url: chosen.url, mime: String(chosen.mimeType).split(";")[0].trim(), size: Number(chosen.contentLength) || 0, client: client.name };
+  });
+}
+
+async function fetchYouTubeAudio(videoId, reasons) {
+  for (const client of YT_PLAYER_CLIENTS) {
+    let result;
+    try { result = await fetchYouTubeAudioWith(videoId, client); }
+    catch (error) { result = { error: client.name + ":" + (error && error.name === "AbortError" ? "timeout" : "fetch") }; }
+    if (result && result.url) return result;
+    reasons.push(result && result.error ? result.error : client.name + ":unknown");
+  }
+  return null;
+}
+
 async function proxyPipedVideo(videoId, includeStoryboards = true, region = "JO") {
+  // YouTube's own list first. Piped is only asked when it is needed: for the full watch
+  // page (length and timeline sheets), or when YouTube's list did not come back.
+  const youtubeNext = await fetchYouTubeNext(videoId);
+  const youtubeRelated = youtubeNext && Array.isArray(youtubeNext.related) ? youtubeNext.related : [];
+  if (!includeStoryboards && youtubeRelated.length) {
+    const recommended = youtubeRelated.filter((video) => isPreferredRecommendationText(video.title)).slice(0, 40);
+    const checked = await originalLanguageVideos(recommended, "en");
+    return jsonResponse({
+      videoId, title: "", author: "", lengthSeconds: 0, genre: "", keywords: [], storyboards: [],
+      recommendedVideos: checked.length ? checked : recommended, source: "youtube"
+    });
+  }
   const result = await fetchPiped("/streams/" + videoId, (data) => !!data &&
     typeof data === "object" && !Array.isArray(data) && typeof data.title === "string");
   const storyboardDiagnostics = [];
@@ -1214,7 +1439,7 @@ async function proxyPipedVideo(videoId, includeStoryboards = true, region = "JO"
   // A related-videos request with no provider answer must fail, not return an empty list,
   // so the app retries it instead of silently dropping the part of "For you" built on it.
   if (!includeStoryboards && !metadataAvailable) {
-    return jsonResponse({ error: "Recommendations are temporarily unavailable.", ...publicDiagnostics("providers", result.failures) }, 503);
+    return jsonResponse({ error: "Recommendations are temporarily unavailable.", youtube: (youtubeNext && youtubeNext.error) || "", ...publicDiagnostics("providers", result.failures) }, 503);
   }
   const metadata = metadataAvailable ? result.data : {};
   if (!metadataAvailable) {
@@ -1228,7 +1453,9 @@ async function proxyPipedVideo(videoId, includeStoryboards = true, region = "JO"
     }
   }
   const related = Array.isArray(metadata.relatedStreams) ? metadata.relatedStreams : [];
-  const recommendedVideos = related.map((item) => {
+  const recommendedVideos = youtubeRelated.length
+    ? youtubeRelated.filter((video) => isPreferredRecommendationText(video.title)).slice(0, 40)
+    : related.map((item) => {
     const video = extractPipedVideo(item);
     if (!video || !isPreferredRecommendationText(video.title)) return null;
     return {
@@ -1244,7 +1471,7 @@ async function proxyPipedVideo(videoId, includeStoryboards = true, region = "JO"
   // Original titles everywhere, and the language check runs on them.
   const [recommendedChecked, originalTitle] = await Promise.all([
     originalLanguageVideos(recommendedVideos, "en"),
-    originalTitleLookup && metadataAvailable ? fetchOriginalTitle(videoId) : Promise.resolve("")
+    originalTitleLookup && (metadataAvailable || youtubeRelated.length) ? fetchOriginalTitle(videoId) : Promise.resolve("")
   ]);
 
   if (includeStoryboards && !storyboards.length) {
@@ -1253,8 +1480,8 @@ async function proxyPipedVideo(videoId, includeStoryboards = true, region = "JO"
 
   return jsonResponse({
     videoId,
-    title: String(originalTitle || metadata.title || "").slice(0, 300),
-    author: String(metadata.uploader || "").slice(0, 120),
+    title: String(originalTitle || metadata.title || (youtubeNext && youtubeNext.title) || "").slice(0, 300),
+    author: String(metadata.uploader || (youtubeNext && youtubeNext.author) || "").slice(0, 120),
     lengthSeconds,
     genre: "",
     keywords: [],
@@ -1444,7 +1671,7 @@ function registrableDomain(hostname) {
   const parts = String(hostname || "").toLowerCase().split(".");
   return parts.length >= 2 ? parts.slice(-2).join(".") : "";
 }
-const AUDIO_ALLOWED_DOMAINS = new Set(PIPED_HOSTS.map(registrableDomain).concat(["googlevideo.com"]));
+const AUDIO_ALLOWED_DOMAINS = new Set(PIPED_HOSTS.concat(INVIDIOUS_HOSTS).map(registrableDomain).concat(["googlevideo.com"]));
 
 // The stream URL comes from a provider's JSON, so it is only followed when it is an https
 // address on the provider's own domain or YouTube's media domain, never an IP address.
@@ -1471,80 +1698,125 @@ function pickAudioStream(data) {
   return candidates[0] || null;
 }
 
+// Finds a playable audio URL. YouTube's player API first, then Piped, then Invidious
+// (which can stream the file through its own server). The working source is remembered.
 async function resolveAudioUrl(videoId) {
   const hit = audioUrlCache.get(videoId);
   if (hit && Date.now() - hit.at < AUDIO_URL_TTL_MS) return hit;
   if (audioUrlPending.has(videoId)) return audioUrlPending.get(videoId);
   const job = (async () => {
+    const reasons = [];
+    const youtube = await fetchYouTubeAudio(videoId, reasons);
+    if (youtube) return { url: youtube.url, mime: youtube.mime, at: Date.now(), source: "youtube", reasons };
     const result = await fetchPiped("/streams/" + videoId, (data) => !!data && typeof data === "object" &&
       !Array.isArray(data) && Array.isArray(data.audioStreams));
-    if (!result.ok) return null;
-    const chosen = pickAudioStream(result.data);
-    if (!chosen) return null;
-    const entry = { url: chosen.url, mime: String(chosen.mimeType).split(";")[0].trim(), at: Date.now() };
-    if (audioUrlCache.size >= 500) audioUrlCache.delete(audioUrlCache.keys().next().value);
-    audioUrlCache.set(videoId, entry);
-    return entry;
+    const chosen = result.ok ? pickAudioStream(result.data) : null;
+    if (chosen) return { url: chosen.url, mime: String(chosen.mimeType).split(";")[0].trim(), at: Date.now(), source: "piped", reasons };
+    reasons.push("piped:" + (result.ok ? "no-audio" : "down"));
+    return { url: "", at: Date.now(), source: "none", reasons };
   })().finally(() => audioUrlPending.delete(videoId));
   audioUrlPending.set(videoId, job);
   return job;
 }
 
-async function proxyAudio(videoId, request) {
-  const entry = await resolveAudioUrl(videoId);
-  if (!entry) return errorResponse("Audio unavailable.", 502);
-  const range = request.headers.get("Range");
-  if (range && !/^bytes=\d{0,12}-\d{0,12}$/.test(range)) return errorResponse("Invalid range.", 416);
-  let current = entry.url;
-  for (let hop = 0; hop <= 2; hop++) {
+const AUDIO_CHUNK_BYTES = 4 * 1024 * 1024;
+
+// Turns the browser's Range into a bounded upstream range. Long videos are served in
+// pieces, so the size cap applies per piece and a two-hour stream still plays.
+function boundedRange(range) {
+  if (!range) return { start: 0, end: AUDIO_CHUNK_BYTES - 1 };
+  const m = /^bytes=(\d{0,12})-(\d{0,12})$/.exec(range);
+  if (!m || (m[1] === "" && m[2] === "")) return null;
+  if (m[1] === "") return { suffix: Math.min(Number(m[2]), AUDIO_CHUNK_BYTES) };
+  const start = Number(m[1]);
+  let end = m[2] === "" ? start + AUDIO_CHUNK_BYTES - 1 : Number(m[2]);
+  if (end < start) return null;
+  if (end - start + 1 > AUDIO_CHUNK_BYTES) end = start + AUDIO_CHUNK_BYTES - 1;
+  return { start, end };
+}
+
+async function fetchAudioFrom(url, rangeHeader) {
+  let current = url;
+  for (let hop = 0; hop <= 3; hop++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 9000); // waiting for the first bytes only
     let upstream;
     try {
       upstream = await fetch(current, {
         method: "GET",
-        headers: { ...(range ? { Range: range } : {}), "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" },
+        headers: { Range: rangeHeader, "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" },
         redirect: "manual",
         signal: controller.signal
       });
-    } catch {
+    } catch (error) {
       clearTimeout(timer);
-      audioUrlCache.delete(videoId);
-      return errorResponse("Audio unavailable.", 502);
+      return { error: error && error.name === "AbortError" ? "timeout" : "fetch" };
     }
     clearTimeout(timer);
     if ([301, 302, 303, 307, 308].includes(upstream.status)) {
       const next = upstream.headers.get("location");
       try { await upstream.body?.cancel(); } catch {}
       const resolved = next ? new URL(next, current).href : "";
-      if (!resolved || !isAllowedAudioUrl(resolved)) return errorResponse("Unsafe audio redirect.", 502);
+      if (!resolved || !isAllowedAudioUrl(resolved)) return { error: "unsafe-redirect" };
       current = resolved;
       continue;
     }
     if (upstream.status !== 200 && upstream.status !== 206) {
       try { await upstream.body?.cancel(); } catch {}
-      audioUrlCache.delete(videoId); // the link may have expired; resolve a fresh one next time
-      return errorResponse("Audio unavailable.", 502);
+      return { error: "http-" + upstream.status };
     }
     const length = Number(upstream.headers.get("content-length"));
-    if (Number.isFinite(length) && length > AUDIO_MAX_BYTES) {
+    if (upstream.status === 200 && Number.isFinite(length) && length > AUDIO_MAX_BYTES) {
       try { await upstream.body?.cancel(); } catch {}
-      return errorResponse("Audio too large.", 502);
+      return { error: "too-large" };
     }
+    return { upstream };
+  }
+  return { error: "redirects" };
+}
+
+async function proxyAudio(videoId, request) {
+  const range = request.headers.get("Range");
+  const bounded = boundedRange(range);
+  if (!bounded) return errorResponse("Invalid range.", 416);
+  const rangeHeader = bounded.suffix !== undefined ? "bytes=-" + bounded.suffix : "bytes=" + bounded.start + "-" + bounded.end;
+
+  let entry = await resolveAudioUrl(videoId);
+  const reasons = [...(entry.reasons || [])];
+  const candidates = [];
+  if (entry.url) candidates.push({ url: entry.url, mime: entry.mime, source: entry.source });
+  for (const host of INVIDIOUS_HOSTS) {
+    candidates.push({ url: "https://" + host + "/latest_version?id=" + videoId + "&itag=140&local=true", mime: "audio/mp4", source: "invidious:" + host });
+  }
+  for (const candidate of candidates.slice(0, 4)) {
+    const got = await fetchAudioFrom(candidate.url, rangeHeader);
+    if (!got.upstream) {
+      reasons.push(candidate.source + ":" + got.error);
+      if (candidate.source === entry.source) audioUrlCache.delete(videoId);
+      continue;
+    }
+    if (candidate.source !== entry.source) {
+      if (audioUrlCache.size >= 500) audioUrlCache.delete(audioUrlCache.keys().next().value);
+      audioUrlCache.set(videoId, { url: candidate.url, mime: candidate.mime, at: Date.now(), source: candidate.source, reasons: [] });
+    } else if (!audioUrlCache.has(videoId)) {
+      audioUrlCache.set(videoId, entry);
+    }
+    const upstream = got.upstream;
     const headers = {
-      "Content-Type": entry.mime || "audio/mp4",
+      "Content-Type": candidate.mime || "audio/mp4",
       "Accept-Ranges": "bytes",
       "Cache-Control": "private, no-store",
       "X-Content-Type-Options": "nosniff",
       "Cross-Origin-Resource-Policy": "same-origin",
       "Referrer-Policy": "no-referrer"
     };
+    const length = Number(upstream.headers.get("content-length"));
     if (Number.isFinite(length)) headers["Content-Length"] = String(length);
     const contentRange = upstream.headers.get("content-range");
     if (contentRange && /^bytes \d+-\d+\/(?:\d+|\*)$/.test(contentRange)) headers["Content-Range"] = contentRange;
     return new Response(upstream.body, { status: upstream.status, headers });
   }
-  return errorResponse("Too many audio redirects.", 502);
+  return jsonResponse({ error: "Audio unavailable.", tried: reasons.slice(0, 10) }, 502);
 }
 
 function routeCost(route) {
