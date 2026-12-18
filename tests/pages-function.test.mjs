@@ -90,11 +90,11 @@ test("player preserves the original pointer-event interaction model", async () =
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   assert.ok(html.includes('<div id="touch"></div>'));
   assert.ok(!html.includes('<button id="touch"'));
-  assert.ok(html.includes("style.css?v=71"));
-  assert.ok(html.includes("app.js?v=71"));
+  assert.ok(html.includes("style.css?v=72"));
+  assert.ok(html.includes("app.js?v=72"));
 
   const sw = await readFile(new URL("../sw.js", import.meta.url), "utf8");
-  assert.ok(sw.includes("malek-tube-shell-v71"));
+  assert.ok(sw.includes("malek-tube-shell-v72"));
 });
 
 test("warms storyboard sprites near the current playhead before timeline hover", async () => {
@@ -455,6 +455,35 @@ test("English search skips German-only providers and filters German titles", asy
     assert.notEqual(seen[0], seen[1]);
   } finally {
     Math.random = originalRandom;
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("English search returns English first, then Arabic, and drops every other language", async () => {
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    items: [
+      { title: "RTX 5090 ra mắt: giá bao nhiêu và có đáng mua không?", url: "/watch?v=aaaaaaaaaaa", duration: 10 },
+      { title: "مراجعة RTX 5090 كاملة", url: "/watch?v=bbbbbbbbbbb", duration: 10 },
+      { title: "Review RTX 5090 terbaru, apakah worth it untuk gaming?", url: "/watch?v=ccccccccccc", duration: 10 },
+      { title: "RTX 5090 Review - Is it worth it?", url: "/watch?v=ddddddddddd", duration: 10 },
+      { title: "RTX 5090 обзор", url: "/watch?v=eeeeeeeeeee", duration: 10 },
+      { title: "RTX 5090 vs RTX 4090 Gaming Benchmarks", url: "/watch?v=fffffffffff", duration: 10 }
+    ],
+    nextpage: null
+  }), { status: 200, headers: { "Content-Type": "application/json" } });
+  try {
+    const response = await onRequest(context(
+      "/api/v1/search?q=" + encodeURIComponent("rtx 5090") + "&type=video&page=1&region=JO&hl=en",
+      { Origin: SITE }
+    ));
+    const data = await response.json();
+    assert.equal(response.status, 200);
+    assert.deepEqual(data.items.map((item) => item.title), [
+      "RTX 5090 Review - Is it worth it?",
+      "RTX 5090 vs RTX 4090 Gaming Benchmarks",
+      "مراجعة RTX 5090 كاملة"
+    ]);
+  } finally {
     globalThis.fetch = originalFetch;
   }
 });

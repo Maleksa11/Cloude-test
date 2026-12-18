@@ -413,6 +413,7 @@
       });
       preloadedStoryboardKeys=[];
       preloadedStoryboardVideoId=id;
+      warmedStoryboardVideoId='';
     }
     var firstKey=preloadStoryboardFrame(firstFrame,id,thumb,tw);
     var currentKey=preloadStoryboardFrame(currentFrame,id,thumb,tw);
@@ -423,6 +424,9 @@
       return key!==firstKey&&key!==currentKey;
     }).slice(-1).forEach(function(key){if(keep.indexOf(key)<0)keep.push(key)});
     if(currentKey&&keep.indexOf(currentKey)<0)keep.push(currentKey);
+    if(warmedStoryboardVideoId===id){
+      preloadedStoryboardKeys.forEach(function(key){if(keep.indexOf(key)<0)keep.push(key)});
+    }
     preloadedStoryboardKeys.forEach(function(key){
       if(keep.indexOf(key)<0){
         delete storyboardImageCache[key];
@@ -430,6 +434,31 @@
       }
     });
     preloadedStoryboardKeys=keep;
+    warmRemainingStoryboardSheets(id,firstFrame,firstKey,thumb,tw);
+  }
+  // Once the first sprite sheet has arrived, fetch the other sheets of the same video one
+  // after another, so dragging to any point of the timeline finds its picture ready
+  // instead of waiting for a fresh download.
+  var warmedStoryboardVideoId='';
+  function warmRemainingStoryboardSheets(id,firstFrame,firstKey,thumb,tw){
+    if(warmedStoryboardVideoId===id||!firstFrame||!firstFrame.board||!firstKey)return;
+    var first=storyboardImageCache[firstKey];
+    if(!first||!first.loaded)return;
+    var sb=firstFrame.board,columns=Math.floor(+sb.storyboardWidth),rows=Math.floor(+sb.storyboardHeight);
+    var perSheet=columns*rows,count=Math.floor(+sb.count);
+    if(!(perSheet>0)||!(count>0))return;
+    var sheets=Math.min(6,Math.floor(+sb.storyboardCount)||Math.ceil(count/perSheet));
+    var interval=+sb.interval;
+    if(!(interval>0)){var info=videoInfoCache[id];interval=Math.max(1,(+(info&&info.lengthSeconds)||dur||1)*1000/count)}
+    warmedStoryboardVideoId=id;
+    for(var n=1;n<sheets;n++)(function(sheet){
+      setTimeout(function(){
+        if(id!==currentVideoId)return;
+        var frame=storyboardAt(id,(sheet*perSheet*interval)/1000+0.01);
+        var key=frame&&preloadStoryboardFrame(frame,id,thumb,tw);
+        if(key&&preloadedStoryboardKeys.indexOf(key)<0)preloadedStoryboardKeys.push(key);
+      },sheet*350);
+    })(n);
   }
   var lastSeekPreviewEvent=null,seekMetadataWaitId='';
   function requestStoryboardPreviewData(id){
@@ -1062,7 +1091,7 @@
     var b=$('feedRefresh');if(!b)return;
     b.disabled=!!on;b.setAttribute('aria-busy',on?'true':'false');
   }
-  function fetchFeedPage(page,seq,append,loadingLabel,forceFresh){
+  function fetchFeedPage(page,seq,append,loadingLabel,forceFresh,autoRetry){
     if(feedLoading)return;
     feedLoading=true;setMoreLoading('feed',true,loadingLabel||tr('loadingMore'));
     if(!append)setFeedRefreshBusy(true);
@@ -1073,13 +1102,21 @@
       // public providers with four simultaneous requests from one Worker.
       function runTopic(index){
         if(index>=feedPlan.length)return Promise.resolve();
-        return searchQ(feedPlan[index].q,targetPage).then(function(list){
+        // One failed topic must not take the whole page down: retry it once, and if it
+        // still fails carry on with the remaining topics so the page shows what it can.
+        function attempt(tries){
+          return searchQ(feedPlan[index].q,targetPage).catch(function(err){
+            if(tries<1&&seq===feedSeq)return new Promise(function(r){setTimeout(r,700)}).then(function(){return attempt(tries+1)});
+            throw err;
+          });
+        }
+        return attempt(0).then(function(list){
           if(Array.isArray(list))collected[index]=collected[index].concat(list);
-          return runTopic(index+1);
         }).catch(function(err){
           feedErrors.push(err);
-          // All providers failed for this query; stop the remaining topics instead
-          // of hammering the same API endpoints with requests that will also fail.
+        }).then(function(){
+          if(seq!==feedSeq)return;
+          return runTopic(index+1);
         });
       }
       return runTopic(0).then(function(){
@@ -1094,8 +1131,22 @@
     requestPage(page).then(function(result){
       if(seq!==feedSeq)return;
       var items=result.items;
+      // Nothing at all came back and the providers errored: wait a moment and try the
+      // whole page once more on its own, keeping the loading placeholders on screen.
+      if(!items.length&&!append&&!lastFeed.length&&result.errors&&result.errors.length&&autoRetry!==false){
+        feedLoading=false;
+        setTimeout(function(){
+          if(seq===feedSeq&&!lastFeed.length)fetchFeedPage(page,seq,false,loadingLabel,forceFresh,false);
+        },1800);
+        return;
+      }
       if(!items.length&&forceFresh&&excluded){
         items=mergeFeed(feedPlan,result.lists,h,null);
+      }
+      // A failed refresh must not wipe the saved feed that is already on screen.
+      if(!items.length&&!append&&lastFeed.length){
+        feedLoading=false;setMoreLoading('feed',false);setFeedRefreshBusy(false);
+        return;
       }
       var added=0;
       if(append)added=appendFeedItems(items);else{drawFeed(items);added=items.length}
@@ -1467,6 +1518,9 @@
     requestedStartId=p.list?'':p.vids[0];
     requestedStartQueue=p.list?[]:p.vids.slice();
     startCorrectionSent=false;
+    // Same request the player would make a few seconds later, started now so the
+    // timeline pictures are ready sooner.
+    if(!p.list&&validVideoId(p.vids[0]))loadVideoInfo(p.vids[0]).catch(function(){});
     currentVideoId='';recommendedVideos=[];recommendedFor='';
     playing=false;
     var q='autoplay=1&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&disablekb=1&fs=0&loop=1&vq=tiny&cc_load_policy=0&enablejsapi=1';
@@ -1691,7 +1745,7 @@
 // nothing else; it cannot create HTML or script text.
 (function registerServiceWorker(){
   if(!('serviceWorker' in navigator))return;
-  var swUrl='sw.js?v=71';
+  var swUrl='sw.js?v=72';
   if(window.trustedTypes&&window.trustedTypes.createPolicy){
     try{
       swUrl=window.trustedTypes.createPolicy('mtube-sw',{createScriptURL:function(value){

@@ -425,19 +425,30 @@ function preferredSearchLanguage(query) {
   return /\p{Script=Arabic}/u.test(String(query || "")) ? "ar" : "en";
 }
 const NON_ENGLISH_WORDS = [
-  new Set("der die das den dem des ein eine einen einer einem eines und ist sind war waren geht nicht kein keine mit für auf von zum zur im am ich wir ihr wie warum was wer wo wenn aber auch noch mehr heute morgen gestern jetzt dieser diese dieses weil kann können wird werden wurde wurden muss müssen kannst hat haben habe bin bist seid sein waren folge teil neue besten beste über unter dir euch mich dich uns guten gute nacht ärzte arzte deutschland deutschlands herzlich willkommen schön schöne schöner wunderschön wunderschoen liebe lieber liebt leben welt zeit menschen immer wieder zusammen allein nichts alles einfach sehr morgen kinder leute musik lied lieder sänger saenger song songs nachrichten tagesschau bundesliga fußball fussball spiel spiele spielt spielen tor tore gewinnen verloren meister saison".split(" ")),
+  new Set("der die das den dem des ein eine einen einer einem eines und ist sind war waren geht nicht kein keine mit für auf sich lohnt grafikkarte anleitung von zum zur im am ich wir ihr wie warum was wer wo wenn aber auch noch mehr heute morgen gestern jetzt dieser diese dieses weil kann können wird werden wurde wurden muss müssen kannst hat haben habe bin bist seid sein waren folge teil neue besten beste über unter dir euch mich dich uns guten gute nacht ärzte arzte deutschland deutschlands herzlich willkommen schön schöne schöner wunderschön wunderschoen liebe lieber liebt leben welt zeit menschen immer wieder zusammen allein nichts alles einfach sehr morgen kinder leute musik lied lieder sänger saenger song songs nachrichten tagesschau bundesliga fußball fussball spiel spiele spielt spielen tor tore gewinnen verloren meister saison".split(" ")),
   new Set("le la les des du et est sont une un avec pour dans sur pas je tu vous nous que qui comment pourquoi aujourd français française nouvelle nouveau meilleur meilleure chanson paroles musique vidéo cette ces".split(" ")),
   new Set("el los las del y es son una uno un con para que por como hoy qué cómo español española nuevo nueva mejor mejores música canción canciones gracias porque también está están niños niñas esta este".split(" ")),
   new Set("il lo gli della delle del è un una che con per non sono cosa come oggi italiano italiana migliore migliori nuovo nuova canzone canzoni perché questa questo".split(" ")),
-  new Set("o os as do da dos das um uma com para que por como não você vocês está estão hoje português brasileiro brasileira melhor novo nova música canção".split(" ")),
+  new Set("o os as do da dos das um uma com para que por como não você vocês está estão hoje português brasileiro brasileira melhor novo nova música canção teste vale pena".split(" ")),
   new Set("het een van voor met niet zijn deze dit waarom ook naar hoe wat nederlands nederland".split(" ")),
   new Set("için değil nasıl neden çok bugün türkçe şarkı şarkıları yeni ve".split(" ")),
-  new Set("jest nie jak dla się polski polska które który nowy nowa bardzo dlaczego".split(" ")),
+  new Set("jest nie jak dla się polski polska które który nowy nowa bardzo dlaczego recenzja testy grach gry najlepsza czy".split(" ")),
   new Set("och det är inte för med som på till svenska varför".split(" ")),
   new Set("og det er ikke for med som på til dansk norsk hvorfor".split(" ")),
   new Set("ja on ei että mitä miten miksi suomi".split(" ")),
-  new Set("je se pro že jak český čeština nový nová".split(" "))
+  new Set("je se pro že jak český čeština nový nová".split(" ")),
+  // Indonesian / Malay, Romanian, Hungarian, Tagalog, romanized Hindi/Urdu, Swahili, Vietnamese without marks.
+  new Set("yang dan di ini itu dengan untuk dari tidak cara terbaru terbaik lagu lengkap pertandingan hari ada akan sudah bisa kenapa bagaimana apa saya kamu kita mereka banyak lebih sangat cuma hanya jangan".split(" ")),
+  new Set("si sunt este pentru cu din care nu mai ce cum de la romania romanesc nou noua cel mai bun".split(" ")),
+  new Set("és egy hogy nem van az ez meg magyar legjobb új mint vagy csak már még minden".split(" ")),
+  new Set("ang ng mga sa na ay si ni kay ito iyon pinoy tagalog bagong ako ikaw kami tayo hindi kung paano bakit".split(" ")),
+  new Set("ka ke ki hai hain nahi kya kaise kab kyun aur mein se ko ya ek hindi urdu bhai yaar wala wali sabse naya".split(" ")),
+  new Set("na ya wa kwa ni la za katika hii huu hizo sana kuwa swahili".split(" ")),
+  new Set("cua cac nhung mot khong duoc nhu cho trong voi nguoi viet nam moi hay nhat".split(" "))
 ];
+const ENGLISH_WORDS = new Set(
+  "the a an and or of to in on at for with from by is are was were be been it its this that these those i you he she we they my your our their what why how when where who which not no yes can will would should could do does did have has had get got make made best top new full official review reviews unboxing vs versus gaming game games benchmark benchmarks test tested tests guide tutorial explained explain easy fast first look hands vlog live trailer episode part season music song songs video videos news today more about all one two three into out up down over under after before than then just only very most worth buy price update news release upgrade build setup install learn how-to".split(" ")
+);
 const NON_ENGLISH_STRONG_WORDS = new Set(
   "und nicht fußball fußballer straße deutsch deutsche deutschen deutschland deutschlands herzlich willkommen guten gute nacht ärzte arzte tagesschau nachrichten bundesliga schlager wunderschön wunderschoen französ français française aujourd español española música canción canciones gracias italiano italiana perché canzone português brasileiro brasileira não você vocês türkçe şarkı değil için polski polska się nederlands nederland svenska varför dansk norsk suomi".split(" ")
 );
@@ -452,13 +463,30 @@ function isPreferredSearchText(value, language) {
   const normalizedWords = text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().match(/\p{L}+/gu) || [];
   const words = new Set([...rawWords, ...normalizedWords]);
   if ([...words].some((word) => NON_ENGLISH_STRONG_WORDS.has(word))) return false;
+  // A single foreign marker is enough when nothing in the title reads as English.
+  const englishHits = [...words].filter((word) => ENGLISH_WORDS.has(word)).length;
   for (const markers of NON_ENGLISH_WORDS) {
     let score = 0;
     for (const word of words) if (markers.has(word)) score++;
-    if (score >= 2) return false;
+    if (score >= 2 || (score === 1 && englishHits === 0)) return false;
   }
   if (/[ßıİşğ]/u.test(text)) return false;
+  // Vietnamese stacks tone marks on Latin letters (ạ ế ộ ư ơ đ ...). English never does.
+  if (/[\u1EA0-\u1EF9ơưăđĐƠƯĂ]/u.test(text)) return false;
+  // Other accented-Latin languages (Polish, Czech, Romanian, Hungarian, Turkish, ...)
+  // put accents on several letters. English keeps at most one (Beyoncé, Pokémon).
+  const accented = text.normalize("NFD").match(/\p{L}\p{M}/gu) || [];
+  if (accented.length >= 2) return false;
   return true;
+}
+
+// English first, then Arabic, and nothing else. For an Arabic query it is Arabic first
+// and Arabic only, matching what the person typed. Returns the sort rank, or -1 to drop.
+function searchLanguageRank(value, language) {
+  if (language === "ar") return isPreferredSearchText(value, "ar") ? 0 : -1;
+  if (isPreferredSearchText(value, "en")) return 0;
+  if (isPreferredSearchText(value, "ar")) return 1;
+  return -1;
 }
 
 // Recommendations have no search-query language to infer from. Keep both requested
@@ -511,7 +539,12 @@ async function fetchPipedPreferred(path, language, validate, project) {
     const fetched = await fetchPipedFromHost(host, path, language);
     if (!fetched.ok) return fetched;
     if (!validate(fetched.data)) return { ok: false, failure: { host, status: "unexpected-data" } };
-    const matches = project(fetched.data).filter((item) => isPreferredSearchText(item.text, language));
+    // Keep English first, then Arabic (stable sort keeps the provider's own order inside each group).
+    const matches = project(fetched.data)
+      .map((item) => ({ item, rank: searchLanguageRank(item.text, language) }))
+      .filter((entry) => entry.rank >= 0)
+      .sort((a, b) => a.rank - b.rank)
+      .map((entry) => entry.item);
     if (matches.length) return { ok: true, host, data: fetched.data, matches };
     // A healthy provider that simply has no result in the requested language:
     // remember it, but keep looking (bounded by the attempt budget) without
