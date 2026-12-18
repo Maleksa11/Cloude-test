@@ -973,7 +973,16 @@
     });
     return cl;
   }
+  var relatedCache=Object.create(null);
   function relatedOf(id){
+    var hit=relatedCache[id];
+    if(hit&&Date.now()-hit.at<300000)return hit.p;
+    var p=relatedOfFresh(id);
+    relatedCache[id]={at:Date.now(),p:p};
+    p.then(function(list){if(!list||!list.length)delete relatedCache[id]},function(){delete relatedCache[id]});
+    return p;
+  }
+  function relatedOfFresh(id){
     var tail='hl=en&region='+DEFAULT_REGION,base='/api/v1/videos/'+encodeURIComponent(id);
     function pick(d){var a=d&&d.recommendedVideos;return Array.isArray(a)?a.filter(function(v){return v&&validVideoId(v.videoId)&&v.title}).map(normItem):[]}
     return apiGet(base+'?fields=recommendedVideos(videoId,title,author,lengthSeconds,viewCount,viewCountText,publishedText)&'+tail,function(data){return !!(data&&Array.isArray(data.recommendedVideos))},14000).then(pick);
@@ -990,7 +999,13 @@
     });
   }
   function feedSource(p,page){
-    var load=p.rel?relatedOf(p.rel):searchQ(p.q,page);
+    // "hop": YouTube's related list of the top video YouTube relates to your latest one,
+    // so a short list is extended the way YouTube's own up-next keeps going.
+    var load=p.hop?relatedOf(p.hop).then(function(first){
+      var watched=Object.create(null);getHist().forEach(function(e){watched[e.i]=true});
+      var next=(first||[]).filter(function(x){return !watched[x.id]})[0];
+      return next?relatedOf(next.id):[];
+    }):p.rel?relatedOf(p.rel):searchQ(p.q,page);
     return load.then(function(list){
       list=list||[];
       list.forEach(function(x){x.w=p.why||''});
@@ -1019,8 +1034,7 @@
     var plan=recent.map(function(e,i){
       return {slots:Math.max(4,Math.round(FEED_N*0.9*wts[i]/wsum)),rel:e.i,wt:wts[i]/wmax,why:tr('because')+' '+whyText(e)};
     });
-    var terms=wordsOf(h[0].t).slice(0,4),seedTitle=h[0];
-    plan.push({slots:6,q:terms.join(' ')||h[0].t||'YouTube',fallback:true,why:tr('because')+' '+whyText(seedTitle)});
+    plan.push({slots:10,hop:h[0].i,fallback:true,why:tr('because')+' '+whyText(h[0])});
     return plan;
   }
   // Next pages: ask YouTube for the videos related to the next older watched videos; when
@@ -1071,7 +1085,7 @@
       if(best<0){for(var j=0;j<cols.length;j++)if(cols[j].pos<cols[j].arr.length){best=j;break}}
       if(best<0)break;
       var c=cols[best],x=c.arr[c.pos++];c.left--;
-      if(seen[x.id])continue;if((perAuthor[x.a]||0)>=3)continue;
+      if(seen[x.id])continue;if((perAuthor[x.a]||0)>=4)continue;
       seen[x.id]=1;perAuthor[x.a]=(perAuthor[x.a]||0)+1;out.push({id:x.id,t:x.t,a:x.a,v:x.v,l:x.l,p:x.p,w:x.w||''});
     }
     return out;
@@ -1623,7 +1637,9 @@
       if(rebuilt)return;rebuilt=true;
       var currentScroll=window.scrollY||document.documentElement.scrollTop||0;
       drawHistory();
-      if(browseView==='feed')renderHome(true);
+      // Rebuilt even when you came from search results (the feed waits hidden underneath),
+      // so closing the search shows a page that already counts the video you watched.
+      renderHome(true);
       window.scrollTo(0,currentScroll);
     }
     // Rebuild "For you" once the video you just watched is saved, so it counts right away.
@@ -1941,7 +1957,7 @@
 // nothing else; it cannot create HTML or script text.
 (function registerServiceWorker(){
   if(!('serviceWorker' in navigator))return;
-  var swUrl='sw.js?v=79';
+  var swUrl='sw.js?v=80';
   if(window.trustedTypes&&window.trustedTypes.createPolicy){
     try{
       swUrl=window.trustedTypes.createPolicy('mtube-sw',{createScriptURL:function(value){

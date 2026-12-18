@@ -94,11 +94,11 @@ test("player preserves the original pointer-event interaction model", async () =
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   assert.ok(html.includes('<div id="touch"></div>'));
   assert.ok(!html.includes('<button id="touch"'));
-  assert.ok(html.includes("style.css?v=79"));
-  assert.ok(html.includes("app.js?v=79"));
+  assert.ok(html.includes("style.css?v=80"));
+  assert.ok(html.includes("app.js?v=80"));
 
   const sw = await readFile(new URL("../sw.js", import.meta.url), "utf8");
-  assert.ok(sw.includes("malek-tube-shell-v79"));
+  assert.ok(sw.includes("malek-tube-shell-v80"));
 });
 
 test("warms storyboard sprites near the current playhead before timeline hover", async () => {
@@ -1099,8 +1099,8 @@ test("public health route is static and never contacts a provider", async () => 
   try {
     const response = await onRequest(context("/api/health", { Origin: SITE }));
     assert.equal(response.status, 200);
-    assert.equal(response.headers.get("X-MTube-Relay"), "advanced-worker-v18");
-    assert.deepEqual(await response.json(), { function: "ok", version: "advanced-worker-v18" });
+    assert.equal(response.headers.get("X-MTube-Relay"), "advanced-worker-v19");
+    assert.deepEqual(await response.json(), { function: "ok", version: "advanced-worker-v19" });
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1140,7 +1140,7 @@ test("Piped health probe calls only the fixed public API allowlist", async () =>
     const response = await handleApiRequest(healthRequest({ "X-Health-Token": HEALTH_ENV.HEALTH_TOKEN }), HEALTH_ENV);
     const data = await response.json();
     assert.equal(response.status, 200);
-    assert.equal(data.version, "advanced-worker-v18");
+    assert.equal(data.version, "advanced-worker-v19");
     assert.equal(data.probe, "piped-search");
     assert.equal(data.providers.length, PIPED_TEST_HOSTS.length);
     assert.equal(data.providers.every((provider) => provider.search && provider.results === 1), true);

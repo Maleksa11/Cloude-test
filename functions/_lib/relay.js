@@ -31,7 +31,7 @@ const PROVIDER_TIMEOUT_MS = 4000;
 const STORYBOARD_PROVIDER_TIMEOUT_MS = 4500;
 const RELAY_DEADLINE_MS = 20500;
 const HEALTHCHECK_TIMEOUT_MS = 6000;
-const RELAY_VERSION = "advanced-worker-v18";
+const RELAY_VERSION = "advanced-worker-v19";
 
 // ---------------------------------------------------------------------------
 // Privacy budget for third-party providers.
@@ -455,7 +455,7 @@ const NON_ENGLISH_WORDS = [
 // surer the call. Added to the sets above, they make short titles decidable.
 const MORE_MARKERS = [
   ["de", "aber alle als also bei bis dann doch durch eure euer fur gegen hier ihre kein mal man mehr mir nach noch nur oder ohne schon sein selbst sich sie sind so uber um unter viel vom vor wann was wenn wer wie wieder wir wird zu zum zur zwischen test grafikkarte erklart anleitung neues neue neuer unboxing vorgestellt echt endlich jetzt heute alles"],
-  ["fr", "au aux avec ce cette ces dans de des du elle en est et il ils je la le les leur mais mon ma mes ne nous on ou par pas pour qu que qui sa se ses son sur tout tu un une vous y avis comment meilleur meilleurs enfin vraiment decouverte presentation"],
+  ["fr", "au aux avec ce cette ces dans de des du elle en est et il ils je la le les leur mais mon ma mes ne nous on ou par pas pour qu que qui sa se ses son sur tout tu un une vous y avis comment meilleur meilleurs enfin vraiment decouverte presentation ton tes notre votre chez avant jour jours ans sans encore quoi faire fait petit petite grand grande"],
   ["es", "al algo como con cual cuando de del donde el ella ellos en es esta este esto estos fue ha hay la las le lo los mas me mi muy no nos o para pero por que se si sin sobre su sus te tu un una uno y ya resena unboxing probando vale pena analisis"],
   ["it", "ad al alla alle anche che chi ci come con cosa da dal dei del della delle di dove e ed gli ha il in io la le lei lo loro ma mi nel nella non o per piu quando quello se si sono su tra tutto un una uno recensione prova vale pena"],
   ["pt", "ao aos as com como da das de dela dele do dos e ela ele em entre essa esse esta este eu foi ha isso la mais mas me meu minha na nas nao nem no nos nossa num numa o os ou para pela pelo por que se sem seu sua te tem um uma voce analise vale pena"],
@@ -485,7 +485,7 @@ const ENGLISH_WORDS = new Set(
   "the a an and or of to in on at for with from by is are was were be been it its this that these those i you he she we they my your our their what why how when where who which not no yes can will would should could do does did have has had get got make made best top new full official review reviews unboxing vs versus gaming game games benchmark benchmarks test tested tests guide tutorial explained explain easy fast first look hands vlog live trailer episode part season music song songs video videos news today more about all one two three into out up down over under after before than then just only very most worth buy price update news release upgrade build setup install learn how-to your my me day days year years real world time life level model long range later every everyone any switching built ultimate truth thoughts honest after before between during while still ever never always really actually into onto through again against under above below across around near far home tour casa quran surah sura al recitation tafsir prime pro max plus mini ultra edition founders card cards graphics gpu cpu pc phone phones laptop camera battery windows linux mac apple android iphone nvidia amd intel highlights goals goal match vs real madrid barcelona premier league tesla video official trailer remastered feat ft lyrics audio cover reaction reacting funniest fails challenge vlog podcast interview speech address commencement stanford walkthrough boss shadow erdtree minecraft block random cooking chef pasta eggs scrambled perfect makes gordon ramsay messi ronaldo goat survive hours cave dies sun happens thing things nothing something everything anything".split(" ")
 );
 const NON_ENGLISH_STRONG_WORDS = new Set(
-  "und nicht fußball fußballer straße deutsch deutsche deutschen deutschland deutschlands herzlich willkommen guten gute nacht ärzte arzte tagesschau nachrichten bundesliga schlager wunderschön wunderschoen französ français française aujourd español española música canción canciones gracias italiano italiana perché canzone português brasileiro brasileira não você vocês türkçe şarkı değil için polski polska się nederlands nederland svenska varför dansk norsk suomi".split(" ")
+  "lundi mardi mercredi jeudi vendredi samedi dimanche janvier février fevrier avril juin juillet août aout septembre octobre novembre décembre decembre chapelet astuces améliorer ameliorer très tres après apres depuis voici lunes martes miércoles miercoles jueves viernes sábado sabado enero febrero marzo abril mayo junio agosto septiembre octubre noviembre diciembre montag dienstag mittwoch donnerstag freitag samstag sonntag januar februar märz maerz oktober dezember lunedì lunedi martedì martedi mercoledì mercoledi giovedì giovedi venerdì venerdi gennaio febbraio aprile maggio giugno luglio settembre ottobre dicembre segunda terça terca quarta quinta sexta janeiro fevereiro março marco junho julho setembro outubro novembro dezembro und nicht fußball fußballer straße deutsch deutsche deutschen deutschland deutschlands herzlich willkommen guten gute nacht ärzte arzte tagesschau nachrichten bundesliga schlager wunderschön wunderschoen französ français française aujourd español española música canción canciones gracias italiano italiana perché canzone português brasileiro brasileira não você vocês türkçe şarkı değil için polski polska się nederlands nederland svenska varför dansk norsk suomi".split(" ")
 );
 function isPreferredSearchText(value, language) {
   const text = String(value || "").normalize("NFKC").trim();
@@ -510,6 +510,8 @@ function isPreferredSearchText(value, language) {
     let score = 0;
     for (const word of words) if (markers.has(word) && !ENGLISH_WORDS.has(word)) score++;
     if (score >= 2 || score > englishHits) return false;
+    // One foreign function word plus an accented letter ("pour améliorer") is not English.
+    if (score >= 1 && /\p{L}\p{M}/u.test(text.normalize("NFD"))) return false;
   }
   if (/[ßıİşğ]/u.test(text)) return false;
   // Endings that long words take in the big Latin-script languages but not in English.
@@ -1341,6 +1343,58 @@ async function fetchYouTubeNext(videoId) {
   return job;
 }
 
+// YouTube's list for a signed-out visitor mixes in videos it shows everyone (live
+// streams, streams from the last hours, unrelated channels). A signed-in user would not
+// see those next to this video, so each item is scored by how it relates to the video:
+// same creator, a creator the list returns to, or words shared with the video and with
+// what the list keeps coming back to. Unrelated live and fresh streams lose points.
+const TITLE_STOP = new Set("this that with from what when have will your they them their there about into just like more most best very than then were been only over some time make made does done gets know want need these those really ever never after before first last part full video videos official live stream".split(" "));
+function titleWords(title) {
+  return (String(title || "").toLowerCase().normalize("NFKC").match(/[\p{L}\p{N}]{4,}/gu) || [])
+    .map((w) => w.replace(/(?:ies)$/, "y").replace(/(?<=[a-z]{3})s$/, ""))
+    .filter((w) => !TITLE_STOP.has(w));
+}
+function relevantRelated(next, minimum = 6) {
+  const list = Array.isArray(next && next.related) ? next.related : [];
+  if (list.length <= minimum) return list;
+  const seedAuthor = String((next && next.author) || "").toLowerCase();
+  const authorCount = new Map();
+  for (const v of list) { const a = String(v.author || "").toLowerCase(); authorCount.set(a, (authorCount.get(a) || 0) + 1); }
+  const wordCount = new Map();
+  const seedWords = new Set(titleWords(next.title));
+  for (const v of list) {
+    const a = String(v.author || "").toLowerCase();
+    if (a !== seedAuthor && (authorCount.get(a) || 0) < 2) continue;
+    for (const w of new Set(titleWords(v.title))) wordCount.set(w, (wordCount.get(w) || 0) + 1);
+  }
+  const topic = new Set([...seedWords, ...[...wordCount].filter(([, n]) => n >= 2).map(([w]) => w)]);
+  const scored = list.map((v, index) => {
+    const a = String(v.author || "").toLowerCase();
+    let score = 0;
+    if (seedAuthor && a === seedAuthor) score += 3;
+    else if ((authorCount.get(a) || 0) >= 2) score += 2;
+    let shared = 0;
+    for (const w of new Set(titleWords(v.title))) if (topic.has(w)) shared++;
+    score += Math.min(2, shared);
+    if (!(Number(v.lengthSeconds) > 0)) score -= 2;
+    const freshStream = /^streamed\s+\d+\s*(?:s|m|min|h|d)\b|^streamed\s+\d+\s+(?:second|minute|hour|day)s?\s+ago/i.test(String(v.publishedText || ""));
+    if (freshStream) score -= 2;
+    return { v, index, score };
+  });
+  const kept = scored.filter((x) => x.score > 0);
+  kept.sort((x, y) => (y.score - x.score) || (x.index - y.index));
+  // A list with little structure (music, mixed topics): YouTube's own order is the best
+  // signal there, so it is kept after the clear matches, without live or fresh streams.
+  if (kept.length < 8) {
+    for (const x of scored) {
+      if (kept.length >= 15) break;
+      if (x.score === 0 && x.filler !== false && Number(x.v.lengthSeconds) > 0 && !kept.includes(x) &&
+          !/^streamed\s+\d+\s*(?:s|m|min|h|d)\b/i.test(String(x.v.publishedText || ""))) kept.push(x);
+    }
+  }
+  return kept.length >= Math.min(minimum, list.length) ? kept.map((x) => x.v) : list;
+}
+
 // Audio for background playback: YouTube's player API with app clients that return
 // direct media URLs. Tried in order; the first playable answer wins.
 const YT_PLAYER_CLIENTS = [
@@ -1404,7 +1458,7 @@ async function proxyPipedVideo(videoId, includeStoryboards = true, region = "JO"
   // YouTube's own list first. Piped is only asked when it is needed: for the full watch
   // page (length and timeline sheets), or when YouTube's list did not come back.
   const youtubeNext = await fetchYouTubeNext(videoId);
-  const youtubeRelated = youtubeNext && Array.isArray(youtubeNext.related) ? youtubeNext.related : [];
+  const youtubeRelated = youtubeNext && Array.isArray(youtubeNext.related) ? relevantRelated(youtubeNext) : [];
   if (!includeStoryboards && youtubeRelated.length) {
     const recommended = youtubeRelated.filter((video) => isPreferredRecommendationText(video.title)).slice(0, 40);
     const checked = await originalLanguageVideos(recommended, "en");
