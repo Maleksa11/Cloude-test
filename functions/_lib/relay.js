@@ -1253,9 +1253,9 @@ function videoFromLockup(r) {
   const rows = (meta.metadata && meta.metadata.contentMetadataViewModel && meta.metadata.contentMetadataViewModel.metadataRows) || [];
   const parts = rows.map((row) => (Array.isArray(row && row.metadataParts) ? row.metadataParts : []).map((part) => ytText(part && part.text)));
   const author = (parts[0] && parts[0][0]) || "";
-  const second = parts[1] || [];
-  const views = second.find((t) => /view|watching/i.test(t)) || "";
-  const published = second.find((t) => /ago|streamed|premiered/i.test(t)) || "";
+  const rest = parts.slice(1).flat();
+  const views = rest.find((t) => /view|watching/i.test(t)) || "";
+  const published = rest.find((t) => /ago|streamed|premiered/i.test(t)) || "";
   return {
     videoId: r.contentId,
     title: ytText(meta.title).slice(0, 300),
@@ -1826,6 +1826,7 @@ function routeCost(route) {
   if (route.startsWith("v1/storyboards/")) return 2;
   if (route.startsWith("v1/videos/")) return 5;
   if (route.startsWith("v1/audio/")) return 0.5;
+  if (route.startsWith("v1/audio-check/")) return 3;
   if (route === "storyboard" || route === "youtube/oembed" || route.startsWith("thumb/")) return 0.25;
   return 1;
 }
@@ -1910,6 +1911,21 @@ export async function handleApiRequest(request, env = {}) {
       return errorResponse("Invalid video metadata request.", 400);
     }
     return proxyPipedVideo(videoId, one(url, "fields") === FULL_VIDEO_FIELDS, one(url, "region"));
+  }
+
+  const audioCheck = /^v1\/audio-check\/([A-Za-z0-9_-]{11})$/.exec(route);
+  if (audioCheck && url.search === "") {
+    // Operator check: which source serves this video's audio, without streaming it.
+    const probe = await proxyAudio(audioCheck[1], new Request(request.url, { headers: { Range: "bytes=0-1023" } }));
+    const info = {
+      status: probe.status,
+      source: probe.headers.get("X-Audio-Source") || "",
+      type: probe.headers.get("Content-Type") || "",
+      contentRange: probe.headers.get("Content-Range") || ""
+    };
+    if (probe.status >= 400) { try { Object.assign(info, await probe.json()); } catch {} }
+    else { try { info.bytes = (await probe.arrayBuffer()).byteLength; } catch {} }
+    return jsonResponse(info);
   }
 
   const audioMatch = /^v1\/audio\/([A-Za-z0-9_-]{11})$/.exec(route);
