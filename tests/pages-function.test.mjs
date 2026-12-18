@@ -94,11 +94,11 @@ test("player preserves the original pointer-event interaction model", async () =
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   assert.ok(html.includes('<div id="touch"></div>'));
   assert.ok(!html.includes('<button id="touch"'));
-  assert.ok(html.includes("style.css?v=77"));
-  assert.ok(html.includes("app.js?v=77"));
+  assert.ok(html.includes("style.css?v=78"));
+  assert.ok(html.includes("app.js?v=78"));
 
   const sw = await readFile(new URL("../sw.js", import.meta.url), "utf8");
-  assert.ok(sw.includes("malek-tube-shell-v77"));
+  assert.ok(sw.includes("malek-tube-shell-v78"));
 });
 
 test("warms storyboard sprites near the current playhead before timeline hover", async () => {
@@ -594,6 +594,70 @@ test("if YouTube's title service answers for no video, provider titles are used 
   }
 });
 
+test("audio route streams the best AAC stream with Range support and never follows foreign hosts", async () => {
+  const fetched = [];
+  globalThis.fetch = async (url, init) => {
+    const target = new URL(String(url));
+    fetched.push(target.hostname);
+    if (target.pathname.startsWith("/streams/")) {
+      return new Response(JSON.stringify({
+        title: "x",
+        audioStreams: [
+          { url: "https://evil.example/steal?x=1", mimeType: "audio/mp4; codecs=\"mp4a.40.2\"", bitrate: 999999 },
+          { url: "https://pipedproxy-bom.kavin.rocks/videoplayback?id=low", mimeType: "audio/mp4; codecs=\"mp4a.40.2\"", bitrate: 48000 },
+          { url: "https://pipedproxy-bom.kavin.rocks/videoplayback?id=best", mimeType: "audio/mp4; codecs=\"mp4a.40.2\"", bitrate: 128000 },
+          { url: "https://pipedproxy-bom.kavin.rocks/videoplayback?id=webm", mimeType: "audio/webm; codecs=\"opus\"", bitrate: 160000 },
+          { url: "https://pipedproxy-bom.kavin.rocks/videoplayback?id=dub", mimeType: "audio/mp4", bitrate: 128000, audioTrackType: "DUBBED" }
+        ]
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    assert.equal(target.hostname, "pipedproxy-bom.kavin.rocks");
+    assert.equal(target.searchParams.get("id"), "best");
+    assert.equal(new Headers(init.headers).get("Range"), "bytes=100-199");
+    assert.equal(new Headers(init.headers).get("Cookie"), null);
+    return new Response(new Uint8Array(100), {
+      status: 206,
+      headers: { "Content-Length": "100", "Content-Range": "bytes 100-199/5000", "Content-Type": "audio/mp4" }
+    });
+  };
+  try {
+    const request = new Request(SITE + "/api/v1/audio/dQw4w9WgXcQ", {
+      headers: { "Sec-Fetch-Site": "same-origin", Range: "bytes=100-199" }
+    });
+    const response = await handleApiRequest(request);
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get("Content-Type"), "audio/mp4");
+    assert.equal(response.headers.get("Content-Range"), "bytes 100-199/5000");
+    assert.equal(response.headers.get("Accept-Ranges"), "bytes");
+    assert.equal((await response.arrayBuffer()).byteLength, 100);
+    assert.equal(fetched.includes("evil.example"), false);
+
+    const bad = await handleApiRequest(new Request(SITE + "/api/v1/audio/dQw4w9WgXcQ?x=1", { headers: { "Sec-Fetch-Site": "same-origin" } }));
+    assert.equal(bad.status, 400);
+    const badRange = await handleApiRequest(new Request(SITE + "/api/v1/audio/dQw4w9WgXcQ", { headers: { "Sec-Fetch-Site": "same-origin", Range: "bytes=0-1,5-9" } }));
+    assert.equal(badRange.status, 416);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("audio route refuses when only a foreign host is offered", async () => {
+  const fetched = [];
+  globalThis.fetch = async (url) => {
+    const target = new URL(String(url));
+    fetched.push(target.hostname);
+    return new Response(JSON.stringify({ audioStreams: [{ url: "https://169.254.169.254/latest", mimeType: "audio/mp4", bitrate: 128000 }] }),
+      { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  try {
+    const response = await handleApiRequest(new Request(SITE + "/api/v1/audio/9bZkp7q19f0", { headers: { "Sec-Fetch-Site": "same-origin" } }));
+    assert.equal(response.status, 502);
+    assert.equal(fetched.some((host) => host === "169.254.169.254"), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("Arabic search sends Arabic preference and returns Arabic titles only", async () => {
   const seenHeaders = [];
   globalThis.fetch = async (url, init) => {
@@ -1033,8 +1097,8 @@ test("public health route is static and never contacts a provider", async () => 
   try {
     const response = await onRequest(context("/api/health", { Origin: SITE }));
     assert.equal(response.status, 200);
-    assert.equal(response.headers.get("X-MTube-Relay"), "advanced-worker-v15");
-    assert.deepEqual(await response.json(), { function: "ok", version: "advanced-worker-v15" });
+    assert.equal(response.headers.get("X-MTube-Relay"), "advanced-worker-v16");
+    assert.deepEqual(await response.json(), { function: "ok", version: "advanced-worker-v16" });
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1074,7 +1138,7 @@ test("Piped health probe calls only the fixed public API allowlist", async () =>
     const response = await handleApiRequest(healthRequest({ "X-Health-Token": HEALTH_ENV.HEALTH_TOKEN }), HEALTH_ENV);
     const data = await response.json();
     assert.equal(response.status, 200);
-    assert.equal(data.version, "advanced-worker-v15");
+    assert.equal(data.version, "advanced-worker-v16");
     assert.equal(data.probe, "piped-search");
     assert.equal(data.providers.length, PIPED_TEST_HOSTS.length);
     assert.equal(data.providers.every((provider) => provider.search && provider.results === 1), true);

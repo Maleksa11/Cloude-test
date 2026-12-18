@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; style-src 'self'; img-src 'self'; font-src 'self'; manifest-src 'self'">
-<link rel="stylesheet" href="./style.css?v=77">
+<link rel="stylesheet" href="./style.css?v=78">
 <title>Privacy Notice — MTube</title>
 </head>
 <body>
@@ -18,7 +18,7 @@
 
     <h2>What is stored on your device</h2>
     <p>Watch history, playback position, cached video titles and your settings live in this browser's local storage only. The app does not encrypt them, so anyone who can use or inspect the same browser profile can read them. History expires by itself: entries older than 90 days are erased, and at most 500 entries are kept. “Clear my history” erases history, the feed cache and saved titles immediately.</p>
-    <p>The personalized “For you” feed is <strong>on by default</strong>. It sends short phrases made from titles you watched, and the IDs of recently watched videos (to fetch related videos), through the relay to a public provider. Switch it off in More options and the home page uses generic topics instead. Private mode stops saving history and stops all history-based phrases; it does not delete what is already saved and does not make you anonymous.</p>
+    <p>The personalized “For you” feed is <strong>on by default</strong>. It sends short phrases made from titles you watched, and the IDs of recently watched videos (to fetch related videos), through the relay to a public provider. Switch it off in More options and the home page uses generic topics instead. “Keep playing in background” (on by default, switchable in More options) makes the relay fetch the audio of the video you are playing from a public provider and pass it to your device, so sound continues when you leave the app; the provider learns the video ID, as it already does for metadata. Private mode stops saving history and stops all history-based phrases; it does not delete what is already saved and does not make you anonymous.</p>
 
     <h2>What leaves your device</h2>
     <p>Your browser talks to this website only. It never contacts a search or metadata provider itself. Search phrases, autocomplete text, video IDs and thumbnail requests go to this site's Cloudflare Worker, which forwards them to public community services (Piped for search and video details, Invidious and YouTube as fallbacks for timeline preview data).</p>

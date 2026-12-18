@@ -31,7 +31,7 @@ const PROVIDER_TIMEOUT_MS = 4000;
 const STORYBOARD_PROVIDER_TIMEOUT_MS = 4500;
 const RELAY_DEADLINE_MS = 20500;
 const HEALTHCHECK_TIMEOUT_MS = 6000;
-const RELAY_VERSION = "advanced-worker-v15";
+const RELAY_VERSION = "advanced-worker-v16";
 
 // ---------------------------------------------------------------------------
 // Privacy budget for third-party providers.
@@ -67,6 +67,8 @@ export function resetRelayState() {
   hostState.clear();
   rateBuckets.clear();
   titleCache.clear();
+  audioUrlCache.clear();
+  audioUrlPending.clear();
   originalTitleLookup = true;
   publishedHost.clear();
   diagnosticsEnabled = false;
@@ -1427,11 +1429,130 @@ async function proxyOEmbed(videoId) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Background audio. The YouTube player stops when an iPhone app goes to the background.
+// An <audio> element keeps playing, so the relay serves the audio-only stream of a video.
+// The stream comes from the same providers as everything else, so the browser still
+// talks to this site only. Range requests are passed through so Safari can seek.
+// ---------------------------------------------------------------------------
+const AUDIO_URL_TTL_MS = 20 * 60 * 1000;
+const AUDIO_MAX_BYTES = 60 * 1000 * 1000;
+const audioUrlCache = new Map();
+const audioUrlPending = new Map();
+
+function registrableDomain(hostname) {
+  const parts = String(hostname || "").toLowerCase().split(".");
+  return parts.length >= 2 ? parts.slice(-2).join(".") : "";
+}
+const AUDIO_ALLOWED_DOMAINS = new Set(PIPED_HOSTS.map(registrableDomain).concat(["googlevideo.com"]));
+
+// The stream URL comes from a provider's JSON, so it is only followed when it is an https
+// address on the provider's own domain or YouTube's media domain, never an IP address.
+function isAllowedAudioUrl(raw) {
+  try {
+    const target = new URL(raw);
+    if (target.protocol !== "https:" || target.username || target.password || target.port) return false;
+    const host = target.hostname.toLowerCase();
+    if (/^[0-9.]+$/.test(host) || host.includes(":") || host === "localhost") return false;
+    return AUDIO_ALLOWED_DOMAINS.has(registrableDomain(host));
+  } catch { return false; }
+}
+
+function pickAudioStream(data) {
+  const list = Array.isArray(data && data.audioStreams) ? data.audioStreams : [];
+  const candidates = list.filter((a) => a && typeof a.url === "string" && isAllowedAudioUrl(a.url) &&
+    /^audio\/mp4/i.test(String(a.mimeType || "")) &&
+    !/DUBBED|DESCRIPTIVE/i.test(String(a.audioTrackType || "")));
+  candidates.sort((a, b) => {
+    // Safari plays AAC in MP4. Best quality up to about 140 kbit/s: enough for music, small to stream.
+    const score = (x) => { const r = Number(x.bitrate) || 0; return r <= 140000 ? r : 140000 - (r - 140000) / 10; };
+    return score(b) - score(a);
+  });
+  return candidates[0] || null;
+}
+
+async function resolveAudioUrl(videoId) {
+  const hit = audioUrlCache.get(videoId);
+  if (hit && Date.now() - hit.at < AUDIO_URL_TTL_MS) return hit;
+  if (audioUrlPending.has(videoId)) return audioUrlPending.get(videoId);
+  const job = (async () => {
+    const result = await fetchPiped("/streams/" + videoId, (data) => !!data && typeof data === "object" &&
+      !Array.isArray(data) && Array.isArray(data.audioStreams));
+    if (!result.ok) return null;
+    const chosen = pickAudioStream(result.data);
+    if (!chosen) return null;
+    const entry = { url: chosen.url, mime: String(chosen.mimeType).split(";")[0].trim(), at: Date.now() };
+    if (audioUrlCache.size >= 500) audioUrlCache.delete(audioUrlCache.keys().next().value);
+    audioUrlCache.set(videoId, entry);
+    return entry;
+  })().finally(() => audioUrlPending.delete(videoId));
+  audioUrlPending.set(videoId, job);
+  return job;
+}
+
+async function proxyAudio(videoId, request) {
+  const entry = await resolveAudioUrl(videoId);
+  if (!entry) return errorResponse("Audio unavailable.", 502);
+  const range = request.headers.get("Range");
+  if (range && !/^bytes=\d{0,12}-\d{0,12}$/.test(range)) return errorResponse("Invalid range.", 416);
+  let current = entry.url;
+  for (let hop = 0; hop <= 2; hop++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000); // waiting for the first bytes only
+    let upstream;
+    try {
+      upstream = await fetch(current, {
+        method: "GET",
+        headers: { ...(range ? { Range: range } : {}), "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" },
+        redirect: "manual",
+        signal: controller.signal
+      });
+    } catch {
+      clearTimeout(timer);
+      audioUrlCache.delete(videoId);
+      return errorResponse("Audio unavailable.", 502);
+    }
+    clearTimeout(timer);
+    if ([301, 302, 303, 307, 308].includes(upstream.status)) {
+      const next = upstream.headers.get("location");
+      try { await upstream.body?.cancel(); } catch {}
+      const resolved = next ? new URL(next, current).href : "";
+      if (!resolved || !isAllowedAudioUrl(resolved)) return errorResponse("Unsafe audio redirect.", 502);
+      current = resolved;
+      continue;
+    }
+    if (upstream.status !== 200 && upstream.status !== 206) {
+      try { await upstream.body?.cancel(); } catch {}
+      audioUrlCache.delete(videoId); // the link may have expired; resolve a fresh one next time
+      return errorResponse("Audio unavailable.", 502);
+    }
+    const length = Number(upstream.headers.get("content-length"));
+    if (Number.isFinite(length) && length > AUDIO_MAX_BYTES) {
+      try { await upstream.body?.cancel(); } catch {}
+      return errorResponse("Audio too large.", 502);
+    }
+    const headers = {
+      "Content-Type": entry.mime || "audio/mp4",
+      "Accept-Ranges": "bytes",
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Cross-Origin-Resource-Policy": "same-origin",
+      "Referrer-Policy": "no-referrer"
+    };
+    if (Number.isFinite(length)) headers["Content-Length"] = String(length);
+    const contentRange = upstream.headers.get("content-range");
+    if (contentRange && /^bytes \d+-\d+\/(?:\d+|\*)$/.test(contentRange)) headers["Content-Range"] = contentRange;
+    return new Response(upstream.body, { status: upstream.status, headers });
+  }
+  return errorResponse("Too many audio redirects.", 502);
+}
+
 function routeCost(route) {
   if (route === "v1/search") return 3;
   if (route === "v1/search/suggestions") return 1;
   if (route.startsWith("v1/storyboards/")) return 2;
   if (route.startsWith("v1/videos/")) return 5;
+  if (route.startsWith("v1/audio/")) return 0.5;
   if (route === "storyboard" || route === "youtube/oembed" || route.startsWith("thumb/")) return 0.25;
   return 1;
 }
@@ -1516,6 +1637,12 @@ export async function handleApiRequest(request, env = {}) {
       return errorResponse("Invalid video metadata request.", 400);
     }
     return proxyPipedVideo(videoId, one(url, "fields") === FULL_VIDEO_FIELDS, one(url, "region"));
+  }
+
+  const audioMatch = /^v1\/audio\/([A-Za-z0-9_-]{11})$/.exec(route);
+  if (audioMatch) {
+    if (url.search !== "") return errorResponse("Invalid audio request.", 400);
+    return proxyAudio(audioMatch[1], request);
   }
 
   const thumbMatch = /^thumb\/([A-Za-z0-9_-]{11})$/.exec(route);
