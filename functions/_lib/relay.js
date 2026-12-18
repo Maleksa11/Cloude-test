@@ -437,30 +437,61 @@ function parseStoryboardSpec(spec, id) {
   });
   return boards.filter((b) => b.width >= 60).slice(-2);
 }
+function extractPlayerResponse(html) {
+  const m = /ytInitialPlayerResponse\s*=\s*\{/.exec(html);
+  if (!m) return null;
+  let i = m.index + m[0].length - 1, depth = 0, inString = false, escaped = false;
+  for (let j = i; j < html.length; j++) {
+    const c = html[j];
+    if (inString) { if (escaped) escaped = false; else if (c === "\\") escaped = true; else if (c === '"') inString = false; continue; }
+    if (c === '"') inString = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) { try { return JSON.parse(html.slice(i, j + 1)); } catch { return null; } }
+  }
+  return null;
+}
 async function storyboard(id) {
   const clients = [
     { ...WEB_CLIENT },
+    { clientName: "WEB_EMBEDDED_PLAYER", clientVersion: "1.20251210.01.00", thirdParty: { embedUrl: "https://www.google.com/" } },
+    { clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", clientVersion: "2.0", thirdParty: { embedUrl: "https://www.google.com/" } },
+    { clientName: "MWEB", clientVersion: "2.20251210.01.00" },
     { clientName: "ANDROID_VR", clientVersion: "1.62.27", deviceMake: "Oculus", deviceModel: "Quest 3", androidSdkVersion: 32, osName: "Android", osVersion: "12L" }
   ];
-  for (const client of clients) {
-    try {
-      const response = await timed(YT_ORIGIN + "/youtubei/v1/player?prettyPrint=false", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "User-Agent": BROWSER_UA, "Origin": YT_ORIGIN },
-        body: JSON.stringify({ context: { client: { ...client, hl: "en", gl: "US" } }, videoId: id, contentCheckOk: true, racyCheckOk: true }),
-        redirect: "manual"
-      }, 5000);
-      if (!response.ok) continue;
-      const data = await response.json();
-      const spec = data && data.storyboards && data.storyboards.playerStoryboardSpecRenderer && data.storyboards.playerStoryboardSpecRenderer.spec;
-      const boards = parseStoryboardSpec(spec, id);
-      if (boards.length) {
-        const seconds = Number(data.videoDetails && data.videoDetails.lengthSeconds) || 0;
-        return { boards, seconds };
-      }
-    } catch {}
+  const tried = [];
+  const fromPlayer = (data) => {
+    const spec = data && data.storyboards && data.storyboards.playerStoryboardSpecRenderer && data.storyboards.playerStoryboardSpecRenderer.spec;
+    const boards = parseStoryboardSpec(spec, id);
+    return boards.length ? { boards, seconds: Number(data.videoDetails && data.videoDetails.lengthSeconds) || 0 } : null;
+  };
+  const attempts = clients.map((client) => (async () => {
+    const { thirdParty, ...rest } = client;
+    const response = await timed(YT_ORIGIN + "/youtubei/v1/player?prettyPrint=false", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "User-Agent": BROWSER_UA, "Origin": YT_ORIGIN },
+      body: JSON.stringify({ context: { client: { ...rest, hl: "en", gl: "US" }, ...(thirdParty ? { thirdParty } : {}) }, videoId: id, contentCheckOk: true, racyCheckOk: true }),
+      redirect: "manual"
+    }, 5000);
+    if (!response.ok) throw new Error(client.clientName + ":http-" + response.status);
+    const data = await response.json();
+    const got = fromPlayer(data);
+    if (!got) throw new Error(client.clientName + ":" + String((data.playabilityStatus && data.playabilityStatus.status) || "none").slice(0, 20));
+    return got;
+  })());
+  attempts.push((async () => {
+    const response = await timed(YT_ORIGIN + "/watch?v=" + id + "&hl=en&bpctr=9999999999&has_verified=1", {
+      headers: { "User-Agent": BROWSER_UA, "Accept": "text/html", "Accept-Language": "en-US,en;q=0.9", "Cookie": "CONSENT=YES+1; SOCS=CAI" }, redirect: "manual"
+    }, 6000);
+    if (!response.ok) throw new Error("watch:http-" + response.status);
+    const got = fromPlayer(extractPlayerResponse(await response.text()));
+    if (!got) throw new Error("watch:none");
+    return got;
+  })());
+  try {
+    return await Promise.any(attempts.map((p) => p.catch((e) => { tried.push(String(e && e.message || e).slice(0, 40)); throw e; })));
+  } catch {
+    return { boards: [], seconds: 0, tried };
   }
-  return { boards: [], seconds: 0 };
 }
 
 // ---------------------------------------------------------------------------
