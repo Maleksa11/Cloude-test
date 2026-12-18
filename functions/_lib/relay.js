@@ -31,7 +31,7 @@ const PROVIDER_TIMEOUT_MS = 4000;
 const STORYBOARD_PROVIDER_TIMEOUT_MS = 4500;
 const RELAY_DEADLINE_MS = 20500;
 const HEALTHCHECK_TIMEOUT_MS = 6000;
-const RELAY_VERSION = "advanced-worker-v13";
+const RELAY_VERSION = "advanced-worker-v14";
 
 // ---------------------------------------------------------------------------
 // Privacy budget for third-party providers.
@@ -66,9 +66,8 @@ let diagnosticsEnabled = false;
 export function resetRelayState() {
   hostState.clear();
   rateBuckets.clear();
-  spokenCache.clear();
   titleCache.clear();
-  spokenCheckEnabled = true;
+  originalTitleLookup = true;
   publishedHost.clear();
   diagnosticsEnabled = false;
 }
@@ -449,8 +448,39 @@ const NON_ENGLISH_WORDS = [
   new Set("na ya wa kwa ni la za katika hii huu hizo sana kuwa swahili".split(" ")),
   new Set("cua cac nhung mot khong duoc nhu cho trong voi nguoi viet nam moi hay nhat".split(" "))
 ];
+
+// More function words per language: the more of a title's words a language claims, the
+// surer the call. Added to the sets above, they make short titles decidable.
+const MORE_MARKERS = [
+  ["de", "aber alle als also bei bis dann doch durch eure euer fur gegen hier ihre kein mal man mehr mir nach noch nur oder ohne schon sein selbst sich sie sind so uber um unter viel vom vor wann was wenn wer wie wieder wir wird zu zum zur zwischen test grafikkarte erklart anleitung neues neue neuer unboxing vorgestellt echt endlich jetzt heute alles"],
+  ["fr", "au aux avec ce cette ces dans de des du elle en est et il ils je la le les leur mais mon ma mes ne nous on ou par pas pour qu que qui sa se ses son sur tout tu un une vous y avis comment meilleur meilleurs enfin vraiment decouverte presentation"],
+  ["es", "al algo como con cual cuando de del donde el ella ellos en es esta este esto estos fue ha hay la las le lo los mas me mi muy no nos o para pero por que se si sin sobre su sus te tu un una uno y ya resena unboxing probando vale pena analisis"],
+  ["it", "ad al alla alle anche che chi ci come con cosa da dal dei del della delle di dove e ed gli ha il in io la le lei lo loro ma mi nel nella non o per piu quando quello se si sono su tra tutto un una uno recensione prova vale pena"],
+  ["pt", "ao aos as com como da das de dela dele do dos e ela ele em entre essa esse esta este eu foi ha isso la mais mas me meu minha na nas nao nem no nos nossa num numa o os ou para pela pelo por que se sem seu sua te tem um uma voce analise vale pena"],
+  ["nl", "aan al als bij dat de den der die dit door een en er functie ge geen had heb het hij hoe in ik is je kan maar me met mijn naar niet nog nu of om ons ook op te tot uit van voor was wat we wel wij zal ze zich zij zijn zo"],
+  ["tr", "acaba ama ancak bir bu da daha de en gibi hem her icin ile ise kadar ki mi mu nasil ne neden ve veya ya yeni cok en iyi inceleme kutu acilimi test ediyoruz aldik degil var yok"],
+  ["id", "adalah akan anda apa atau bagaimana bisa dalam dan dari dengan di hanya harus ini itu jika juga kamu karena ke kita lebih lagi mereka oleh pada saya sudah tapi untuk yang cara terbaru terbaik review lengkap unboxing apakah worth"],
+  ["vi", "bao cac cho co cua cung da dang de den di duoc gi hay khi khong la lam moi nao nay nhat nhieu nhung nguoi nhu phai rat sau se the theo thi trong tu va vao voi vi gia hon mua"],
+  ["pl", "albo ale bardzo bez byl co czy dla do gdy go ich jak jako jest jego juz kiedy mi mnie moze na nad nas nie nic nowy od on po pod przez sie tak tego tym to tylko tu w we z za ze recenzja testy grach gry czy warto"],
+  ["ro", "acest acesta ai are asta au ca care cu cum da de despre din e este fi fost in la mai mult ne nu pe pentru sa sau se si sunt un una va voi"],
+  ["hu", "a az egy es hogy ide is itt meg mi mint nem nincs o ok pedig sem ez ezt van vagy volt"],
+  ["cs", "a ale by co jak je jen jsem jsou ji kdyz ma na nebo ne nez pro se si to ty tak vsak za zda"],
+  ["sv", "att av de den det en ett for ha han har hur i inte jag med men mig nar ni nu och om pa sig som till ar var vi"],
+  ["da", "af at blev de den der det du en et for han har hende hun hvad hvor i jeg kan med men mig nu og om pa sig som til var vi"],
+  ["fi", "ei en ja joka kun me mika mutta niin nyt on se sen ta tama ei tai ovat oli"],
+  ["tl", "ako ang at ay hindi ito kami kay mga na ng pa po sa si siya tayo wala yung bakit paano ano"],
+  ["hi", "aap aur bhi hai hain ka ke ki ko kya main mein nahi se tha thi to yeh ye hum kaise sabse naya kyun lekin phir wala wali"],
+  ["sw", "kwa na ni ya wa za la katika hii huu sana kuwa pia lakini yake yao"]
+];
+for (const [, list] of MORE_MARKERS) {
+  const words = list.split(" ").filter(Boolean);
+  const target = NON_ENGLISH_WORDS.find((set) => words.some((word) => set.has(word) && word.length > 3));
+  if (target) for (const word of words) target.add(word);
+  else NON_ENGLISH_WORDS.push(new Set(words));
+}
+
 const ENGLISH_WORDS = new Set(
-  "the a an and or of to in on at for with from by is are was were be been it its this that these those i you he she we they my your our their what why how when where who which not no yes can will would should could do does did have has had get got make made best top new full official review reviews unboxing vs versus gaming game games benchmark benchmarks test tested tests guide tutorial explained explain easy fast first look hands vlog live trailer episode part season music song songs video videos news today more about all one two three into out up down over under after before than then just only very most worth buy price update news release upgrade build setup install learn how-to".split(" ")
+  "the a an and or of to in on at for with from by is are was were be been it its this that these those i you he she we they my your our their what why how when where who which not no yes can will would should could do does did have has had get got make made best top new full official review reviews unboxing vs versus gaming game games benchmark benchmarks test tested tests guide tutorial explained explain easy fast first look hands vlog live trailer episode part season music song songs video videos news today more about all one two three into out up down over under after before than then just only very most worth buy price update news release upgrade build setup install learn how-to your my me day days year years real world time life level model long range later every everyone any switching built ultimate truth thoughts honest after before between during while still ever never always really actually into onto through again against under above below across around near far home tour casa quran surah sura al recitation tafsir prime pro max plus mini ultra edition founders card cards graphics gpu cpu pc phone phones laptop camera battery windows linux mac apple android iphone nvidia amd intel highlights goals goal match vs real madrid barcelona premier league tesla video official trailer remastered feat ft lyrics audio cover reaction reacting funniest fails challenge vlog podcast interview speech address commencement stanford walkthrough boss shadow erdtree minecraft block random cooking chef pasta eggs scrambled perfect makes gordon ramsay messi ronaldo goat survive hours cave dies sun happens thing things nothing something everything anything".split(" ")
 );
 const NON_ENGLISH_STRONG_WORDS = new Set(
   "und nicht fußball fußballer straße deutsch deutsche deutschen deutschland deutschlands herzlich willkommen guten gute nacht ärzte arzte tagesschau nachrichten bundesliga schlager wunderschön wunderschoen französ français française aujourd español española música canción canciones gracias italiano italiana perché canzone português brasileiro brasileira não você vocês türkçe şarkı değil için polski polska się nederlands nederland svenska varför dansk norsk suomi".split(" ")
@@ -460,7 +490,11 @@ function isPreferredSearchText(value, language) {
   const letters = Array.from(text).filter((character) => /\p{L}/u.test(character));
   if (!letters.length) return false;
   const arabicCount = letters.filter((character) => /\p{Script=Arabic}/u.test(character)).length;
-  if (language === "ar") return arabicCount >= 2 && arabicCount / letters.length >= 0.2;
+  if (language === "ar") {
+    // Persian, Urdu, Pashto and Kurdish share the script but use letters Arabic does not.
+    if (/[\u067E\u0686\u0698\u06AF\u06A9\u06CC\u06BA\u0679\u0688\u0691\u06BE\u06C1\u06C3\u06D2\u06C0\u06D5\u06CE\u0695\u0693\u067C\u0681\u0685\u0689\u06A4\u06A6]/u.test(text)) return false;
+    return arabicCount >= 2 && arabicCount / letters.length >= 0.2;
+  }
   if (arabicCount || letters.some((character) => !/\p{Script=Latin}/u.test(character))) return false;
   const rawWords = text.toLowerCase().match(/\p{L}+/gu) || [];
   const normalizedWords = text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().match(/\p{L}+/gu) || [];
@@ -469,11 +503,18 @@ function isPreferredSearchText(value, language) {
   // A single foreign marker is enough when nothing in the title reads as English.
   const englishHits = [...words].filter((word) => ENGLISH_WORDS.has(word)).length;
   for (const markers of NON_ENGLISH_WORDS) {
+    // A word that is also plain English ("is", "in", "real", "worth") is no evidence of
+    // another language, so only words that are not English count here.
     let score = 0;
-    for (const word of words) if (markers.has(word)) score++;
-    if (score >= 2 || (score === 1 && englishHits === 0)) return false;
+    for (const word of words) if (markers.has(word) && !ENGLISH_WORDS.has(word)) score++;
+    if (score >= 2 || score > englishHits) return false;
   }
   if (/[ßıİşğ]/u.test(text)) return false;
+  // Endings that long words take in the big Latin-script languages but not in English.
+  const FOREIGN_ENDING = /(?:ciones|siones|zioni|ções|coes|idades|dades|mente|keit|heit|schaft|ungen|lichen|ando|endo|aciones|eiras|eira|ência|encia|anças|ajes)/;
+  const endings = [...words].filter((word) => word.length >= 7 && FOREIGN_ENDING.test(word) && !ENGLISH_WORDS.has(word));
+  if (endings.some((word) => word.length >= 9) || endings.length >= 2 ||
+      (endings.length === 1 && ![...words].some((w) => ENGLISH_WORDS.has(w)))) return false;
   // Vietnamese stacks tone marks on Latin letters (ạ ế ộ ư ơ đ ...). English never does.
   if (/[\u1EA0-\u1EF9ơưăđĐƠƯĂ]/u.test(text)) return false;
   // Other accented-Latin languages (Polish, Czech, Romanian, Hungarian, Turkish, ...)
@@ -558,91 +599,20 @@ async function fetchPipedPreferred(path, language, validate, project, accept) {
 }
 
 // ---------------------------------------------------------------------------
-// Spoken language. YouTube auto-translates titles, so a German video can arrive with an
-// English title. The language people actually speak in the video is what YouTube's own
-// speech recognition captions are in (and, for dubbed videos, the original audio track).
-// Piped's /streams answer carries both. Results are remembered per video ID.
+// Original titles. Piped hands out titles that YouTube machine-translated into English,
+// so a German or Turkish video arrives with an English title and passes any language
+// test. YouTube's oEmbed answer carries the title exactly as the uploader wrote it, so
+// every listed video gets its title from there, and the language decision is made on it.
 // ---------------------------------------------------------------------------
-const ALLOWED_SPOKEN = new Set(["en", "ar"]);
-const SPOKEN_CHECK_MAX = 12;
-const SPOKEN_CHECK_CONCURRENCY = 6;
-const SPOKEN_CHECK_BUDGET_MS = 5500;
-const SPOKEN_CACHE_MAX = 3000;
-const SPOKEN_CACHE_URL = "https://relay-state.invalid/spoken/";
-const spokenCache = new Map();
-let spokenCheckEnabled = true;
-// Unit tests of provider ordering switch this off so their call counts stay exact.
-export function setSpokenLanguageCheck(on) { spokenCheckEnabled = !!on; }
-
-function baseLanguage(code) {
-  const match = /^([a-z]{2,3})(?:[-_].*)?$/i.exec(String(code || "").trim());
-  return match ? match[1].toLowerCase() : "";
-}
-
-// Returns a two/three-letter language code, or "" when the video gives no signal.
-function spokenLanguageFromStreams(data) {
-  if (!data || typeof data !== "object") return "";
-  const audio = Array.isArray(data.audioStreams) ? data.audioStreams : [];
-  const original = audio.find((a) => a && String(a.audioTrackType || "").toUpperCase() === "ORIGINAL" && a.audioTrackLocale);
-  if (original) return baseLanguage(original.audioTrackLocale);
-  const subtitles = Array.isArray(data.subtitles) ? data.subtitles : [];
-  const asr = subtitles.find((s) => s && s.autoGenerated === true && s.code);
-  return asr ? baseLanguage(asr.code) : "";
-}
-
-function rememberSpoken(videoId, lang) {
-  if (spokenCache.size >= SPOKEN_CACHE_MAX) spokenCache.delete(spokenCache.keys().next().value);
-  spokenCache.set(videoId, lang);
-}
-
-async function recallSpoken(videoId) {
-  if (spokenCache.has(videoId)) return spokenCache.get(videoId);
-  try {
-    if (typeof caches === "undefined" || !caches.default) return undefined;
-    const hit = await caches.default.match(SPOKEN_CACHE_URL + videoId);
-    if (!hit) return undefined;
-    const lang = (await hit.text()).slice(0, 8);
-    spokenCache.set(videoId, lang);
-    return lang;
-  } catch { return undefined; }
-}
-
-function publishSpoken(videoId, lang) {
-  rememberSpoken(videoId, lang);
-  try {
-    if (typeof caches === "undefined" || !caches.default) return;
-    caches.default.put(SPOKEN_CACHE_URL + videoId, new Response(lang, {
-      headers: { "Cache-Control": "public, max-age=2592000" }
-    })).catch(() => {});
-  } catch {}
-}
-
-async function detectSpokenLanguage(videoId) {
-  const known = await recallSpoken(videoId);
-  if (known !== undefined) return known;
-  // A failure for one video says nothing about the provider's health, so it is "soft".
-  const result = await hedgedRace(PIPED_HOSTS, async (host) => {
-    const fetched = await fetchPipedFromHost(host, "/streams/" + videoId);
-    if (!fetched.ok) return { ...fetched, soft: !fetched.undelivered };
-    if (!fetched.data || typeof fetched.data !== "object" || Array.isArray(fetched.data)) {
-      return { ok: false, soft: true, failure: { host, status: "unexpected-data" } };
-    }
-    return { ok: true, host, lang: spokenLanguageFromStreams(fetched.data) };
-  }, { group: "piped", maxAttempts: 1, deadlineMs: SPOKEN_CHECK_BUDGET_MS });
-  if (!result.ok) return "";
-  publishSpoken(videoId, result.lang);
-  return result.lang;
-}
-
-// ---------------------------------------------------------------------------
-// Original titles. Piped (and YouTube itself, for most clients) hands out titles that
-// YouTube machine-translated into English. YouTube's oEmbed answer carries the title
-// exactly as the uploader wrote it, so every listed video gets its title from there.
-// ---------------------------------------------------------------------------
-const ORIGINAL_TITLE_CONCURRENCY = 8;
-const ORIGINAL_TITLE_BUDGET_MS = 4000;
+const ORIGINAL_TITLE_MAX = 30;
+const ORIGINAL_TITLE_CONCURRENCY = 6; // Workers keep at most six outbound connections open
+const ORIGINAL_TITLE_BUDGET_MS = 2500;
+const TITLE_CACHE_MAX = 4000;
 const ORIGINAL_TITLE_CACHE_URL = "https://relay-state.invalid/title/";
 const titleCache = new Map();
+let originalTitleLookup = true;
+// Unit tests of provider ordering switch this off so their call counts stay exact.
+export function setOriginalTitleLookup(on) { originalTitleLookup = !!on; }
 
 async function fetchOriginalTitle(videoId) {
   if (titleCache.has(videoId)) return titleCache.get(videoId);
@@ -667,7 +637,7 @@ async function fetchOriginalTitle(videoId) {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
       }),
       redirect: "manual"
-    }, 3500, async (upstream) => {
+    }, 2200, async (upstream) => {
       if (!upstream.ok || !/^application\/json(?:\s*;|$)/i.test(upstream.headers.get("content-type") || "")) return "";
       const text = await upstream.text();
       if (text.length > 100000) return "";
@@ -676,7 +646,7 @@ async function fetchOriginalTitle(videoId) {
     });
   } catch { title = ""; }
   if (title) {
-    if (titleCache.size >= SPOKEN_CACHE_MAX) titleCache.delete(titleCache.keys().next().value);
+    if (titleCache.size >= TITLE_CACHE_MAX) titleCache.delete(titleCache.keys().next().value);
     titleCache.set(videoId, title);
     try {
       if (typeof caches !== "undefined" && caches.default) {
@@ -708,49 +678,27 @@ async function mapWithBudget(ids, limit, budgetMs, fn) {
 
 // One pass for every list of videos the app shows:
 //  1. replace each title with the uploader's original title,
-//  2. keep English (first) and Arabic (second) by that original title, drop the rest,
-//  3. drop videos whose speech is in another language even if the title is English.
-// For an Arabic query only Arabic is kept.
+//  2. keep English (first) and Arabic (second) judged on that original title, drop the rest.
+// For an Arabic query only Arabic is kept. If YouTube's title service answers for none of
+// the videos, the provider titles are used as they are rather than showing nothing; if it
+// answers for some, a video it could not answer for is left out (fail closed).
 async function originalLanguageVideos(videos, language = "en", options = {}) {
   let list = videos.filter((v) => v && VIDEO_ID.test(v.videoId));
-  if (spokenCheckEnabled && list.length) {
-    const titles = await mapWithBudget(list.slice(0, 40).map((v) => v.videoId),
+  if (originalTitleLookup && list.length) {
+    const titles = await mapWithBudget(list.slice(0, ORIGINAL_TITLE_MAX).map((v) => v.videoId),
       ORIGINAL_TITLE_CONCURRENCY, options.titleBudgetMs || ORIGINAL_TITLE_BUDGET_MS, fetchOriginalTitle);
-    list = list.map((v) => {
-      const original = titles.get(v.videoId);
-      return original ? { ...v, title: original.slice(0, 300) } : v;
-    });
+    const answered = [...titles.values()].filter(Boolean).length;
+    if (answered) {
+      list = list
+        .filter((v) => titles.get(v.videoId))
+        .map((v) => ({ ...v, title: titles.get(v.videoId).slice(0, 300) }));
+    }
   }
-  list = list
+  return list
     .map((video) => ({ video, rank: searchLanguageRank(video.title, language) }))
     .filter((entry) => entry.rank >= 0)
     .sort((a, b) => a.rank - b.rank)
     .map((entry) => entry.video);
-  if (options.spoken === false) return list;
-  return keepAllowedSpokenLanguage(list, (video) => video.videoId);
-}
-
-// Drops videos whose spoken language is known and is neither English nor Arabic.
-// Videos with no signal (no auto captions, lookup too slow) keep their title-based place.
-async function keepAllowedSpokenLanguage(items, getId) {
-  if (!spokenCheckEnabled || !items.length) return items;
-  const langs = new Map();
-  const toCheck = items.slice(0, SPOKEN_CHECK_MAX).map(getId).filter((id) => VIDEO_ID.test(id));
-  let index = 0;
-  const worker = async () => {
-    while (index < toCheck.length) {
-      const id = toCheck[index++];
-      try { langs.set(id, await detectSpokenLanguage(id)); } catch { langs.set(id, ""); }
-    }
-  };
-  const workers = Promise.all(Array.from({ length: Math.min(SPOKEN_CHECK_CONCURRENCY, toCheck.length) }, worker));
-  let budgetTimer = 0;
-  await Promise.race([workers, new Promise((r) => { budgetTimer = setTimeout(r, SPOKEN_CHECK_BUDGET_MS + 500); })]);
-  clearTimeout(budgetTimer);
-  return items.filter((item) => {
-    const lang = langs.get(getId(item)) || "";
-    return !lang || ALLOWED_SPOKEN.has(lang);
-  });
 }
 
 function pipedSearchPath(url) {
@@ -1286,11 +1234,10 @@ async function proxyPipedVideo(videoId, includeStoryboards = true, region = "JO"
       publishedText: video.publishedText
     };
   }).filter(Boolean).slice(0, 40);
-  // Original titles everywhere. The For you feed (recommendations only) also gets the
-  // spoken-language check; opening a video keeps it quick and checks titles only.
+  // Original titles everywhere, and the language check runs on them.
   const [recommendedChecked, originalTitle] = await Promise.all([
-    originalLanguageVideos(recommendedVideos, "en", includeStoryboards ? { spoken: false, titleBudgetMs: 2500 } : {}),
-    spokenCheckEnabled && metadataAvailable ? fetchOriginalTitle(videoId) : Promise.resolve("")
+    originalLanguageVideos(recommendedVideos, "en"),
+    originalTitleLookup && metadataAvailable ? fetchOriginalTitle(videoId) : Promise.resolve("")
   ]);
 
   if (includeStoryboards && !storyboards.length) {
@@ -1447,7 +1394,7 @@ async function proxyImage(target, videoId, type) {
 }
 
 async function proxyOEmbed(videoId) {
-  if (spokenCheckEnabled) {
+  if (originalTitleLookup) {
     const original = await fetchOriginalTitle(videoId);
     if (original) return jsonResponse({ title: original });
   }
