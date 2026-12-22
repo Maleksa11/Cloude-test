@@ -4,7 +4,7 @@
 
 const SITE_HOST = "cloude-test.pages.dev";
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
-const RELAY_VERSION = "mtube-relay-4";
+const RELAY_VERSION = "mtube-relay-5";
 const YT_ORIGIN = "https://www.youtube.com";
 const WEB_CLIENT = { clientName: "WEB", clientVersion: "2.20251210.01.00" };
 const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -338,7 +338,7 @@ const TITLE_STOP = new Set(("this that with from what when have will your they t
   "every still here even back again than much many also ever going comment comments part1 part2 " +
   "هذا هذه ذلك التي الذي على الى إلى عن من في مع كل بعد قبل كيف ليش شو ما لا هل أو او ثم كان كانت هو هي انا أنا انت يا قد لم لن فيديو حلقة الحلقة جزء الجزء كامل كاملة شرح حصة الحصة درس الدرس جيل وحدة الوحدة أول اول ثاني الأول الاول الأولى الاولى الثاني الثانية الثالث الثالثة").split(/\s+/));
 // Words too common to tie two videos together on their own.
-const WEAK_WORDS = new Set("game gaming gamer play played playing player real best worst year life world money home house people crazy insane review highlight مباراة لعبة مراجعة".split(" "));
+const WEAK_WORDS = new Set("game gaming gamer play played playing player real best worst year life world money home house people crazy insane review highlight build built react reaction clip podcast something watch buy عايز اقوى قوى مجاني جديد استاذ مباراة لعبة مراجعة".split(" "));
 
 function titleTokens(title) {
   const out = new Set();
@@ -367,6 +367,8 @@ export function rankRelated(seed, list, strict = false) {
   const seedKey = channelKey(seed.author);
   const seedWords = titleTokens(seed.title);
   for (const w of titleTokens(seed.author)) seedWords.add(w);
+  // A title that says almost nothing ("Mrs Miller…") ties by creator, not by its words.
+  const vague = [...titleTokens(seed.title)].filter((w) => !WEAK_WORDS.has(w)).length < 2;
   const rows = list.map((v, index) => {
     const key = channelKey(v.author), words = titleTokens(v.title);
     for (const w of titleTokens(v.author)) words.add(w);
@@ -374,7 +376,7 @@ export function rankRelated(seed, list, strict = false) {
     const sameCreator = seedKey.length >= 3 && (key === seedKey ||
       (seedKey.length >= 4 && (key.includes(seedKey) || (key.length >= 4 && seedKey.includes(key)) || channelKey(v.title).includes(seedKey))));
     let shared = 0;
-    for (const w of words) if (seedWords.has(w)) shared += WEAK_WORDS.has(w) ? 0.5 : 1.5;
+    for (const w of words) if (seedWords.has(w)) shared += WEAK_WORDS.has(w) || vague ? 0.5 : 1.5;
     return { v, index, key, words, sameCreator, score: (sameCreator ? 3 : 0) + Math.min(3, shared) };
   });
   // What the clearly related videos have in common, beyond the watched title itself.
@@ -399,7 +401,8 @@ export function rankRelated(seed, list, strict = false) {
   }
   const order = (a, b) => (b.score - a.score) || (a.index - b.index);
   const kept = rows.filter((x) => x.score >= 1).sort(order);
-  if (strict) return rows.filter((x) => x.score >= 0.5).sort(order).map((x) => x.v);
+  // Loosely related ones only while the clearly related ones are few.
+  if (strict) return (kept.length >= 8 ? kept : rows.filter((x) => x.score >= 0.5).sort(order)).map((x) => x.v);
   // Few clear ties: first the nearly related ones, then, for lists without any structure
   // (music, one-off topics), YouTube's own order.
   if (kept.length < 6) kept.push(...rows.filter((x) => x.score > 0 && x.score < 1).sort(order).slice(0, 6 - kept.length));
