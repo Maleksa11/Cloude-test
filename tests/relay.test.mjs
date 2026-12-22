@@ -201,16 +201,16 @@ test("a refresh reads YouTube's longer list, with the token of the list and not 
   assert.equal((await get("/api/related/dI_MVjoctJM?r=x")).status, 404);
 });
 
-test("timeline pictures: dated chapter pictures and preview sheets, only from YouTube's image host", async () => {
-  const chapter = (t, host = "i.ytimg.com") => ({ macroMarkersListItemRenderer: { onTap: { watchEndpoint: { videoId: "dQw4w9WgXcQ", startTimeSeconds: t } },
-    thumbnail: { thumbnails: [{ url: "https://" + host + "/vi/dQw4w9WgXcQ/hqdefault_" + t * 1000 + ".jpg?rs=a" }] } } });
-  globalThis.fetch = async (url) => new URL(String(url)).pathname.endsWith("/player")
-    ? ok({ storyboards: { playerStoryboardSpecRenderer: { spec: "https://i.ytimg.com/sb/dQw4w9WgXcQ/storyboard3_L$L/$N.jpg?sqp=a|48#27#100#10#10#0#default#rs$A|160#90#100#5#5#2000#M$M#rs$C" } } })
-    : ok({ engagementPanels: [chapter(60), chapter(0), chapter(90, "evil.example")] });
+test("timeline pictures: only YouTube's own preview sheets, from its image host", async () => {
+  const answer = (host) => ok({ storyboards: { playerStoryboardSpecRenderer: { spec: "https://" + host + "/sb/dQw4w9WgXcQ/storyboard3_L$L/$N.jpg?sqp=a|48#27#100#10#10#0#default#rs$A|160#90#100#5#5#2000#M$M#rs$C" } } });
+  globalThis.fetch = async () => answer("i.ytimg.com");
   const data = await (await get("/api/frames/dQw4w9WgXcQ")).json();
-  assert.deepEqual(data.marks.map((m) => m.t), [0, 60]);
   assert.equal(data.sheets.length, 1);
   assert.equal(data.sheets[0].url, "https://i.ytimg.com/sb/dQw4w9WgXcQ/storyboard3_L1/M$M.jpg?sqp=a&sigh=rs%24C");
+  globalThis.fetch = async () => answer("evil.example");
+  assert.deepEqual((await (await get("/api/frames/dQw4w9WgXcQ")).json()).sheets, []);
+  globalThis.fetch = async () => ok({ playabilityStatus: { status: "LOGIN_REQUIRED" } });
+  assert.deepEqual((await (await get("/api/frames/9bZkp7q19f0")).json()).sheets, []);
 });
 
 test("when YouTube fails the relay says so instead of returning an empty list", async () => {

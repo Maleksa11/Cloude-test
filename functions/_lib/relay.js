@@ -4,7 +4,7 @@
 
 const SITE_HOST = "cloude-test.pages.dev";
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
-const RELAY_VERSION = "mtube-relay-6";
+const RELAY_VERSION = "mtube-relay-7";
 const YT_ORIGIN = "https://www.youtube.com";
 const WEB_CLIENT = { clientName: "WEB", clientVersion: "2.20251210.01.00" };
 const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -484,23 +484,8 @@ async function related(id, deep = false) {
   return { title: seed.title.slice(0, 300), author: seed.author.slice(0, 120), items: items.slice(0, deep ? 60 : 30) };
 }
 
-// Pictures for the timeline. YouTube sends dated pictures of a video with its chapters;
-// for some videos it also sends the full preview sheets.
-function collectMarks(node, id, out, depth = 0) {
-  if (!node || typeof node !== "object" || depth > 40 || out.size >= 200) return;
-  const m = node.macroMarkersListItemRenderer;
-  if (m) {
-    const at = m.onTap && m.onTap.watchEndpoint;
-    const t = at && Number.isFinite(Number(at.startTimeSeconds)) ? Number(at.startTimeSeconds) : parseClock(ytText(m.timeDescription));
-    const pics = (m.thumbnail && m.thumbnail.thumbnails) || [];
-    const pic = pics[pics.length - 1];
-    if (pic && (!at || !at.videoId || at.videoId === id)) {
-      try { const u = new URL(pic.url); if (u.protocol === "https:" && /^i\d?\.ytimg\.com$/.test(u.hostname) && /\/(?:hq|mq|sd|maxres)default_\d+\.jpg$/.test(u.pathname) && u.pathname.includes("/" + id + "/")) out.set(t, u.href); } catch {}
-    }
-    return;
-  }
-  for (const key of Object.keys(node)) collectMarks(node[key], id, out, depth + 1);
-}
+// Preview pictures of the timeline, one for every few seconds. YouTube gives them for some
+// videos only; when it does not, there are none.
 function parseSheets(spec, id) {
   const parts = String(spec || "").split("|");
   let base;
@@ -516,15 +501,9 @@ function parseSheets(spec, id) {
   return out.filter((b) => b.width >= 100);
 }
 async function frames(id) {
-  const [next, player] = await Promise.allSettled([
-    innertube("next", { videoId: id, contentCheckOk: true, racyCheckOk: true }),
-    innertube("player", { videoId: id, contentCheckOk: true, racyCheckOk: true }, 5000)
-  ]);
-  const marks = new Map();
-  if (next.status === "fulfilled") collectMarks(next.value, id, marks);
-  const p = player.status === "fulfilled" ? player.value : null;
+  const p = await innertube("player", { videoId: id, contentCheckOk: true, racyCheckOk: true }, 5000);
   const spec = p && p.storyboards && p.storyboards.playerStoryboardSpecRenderer && p.storyboards.playerStoryboardSpecRenderer.spec;
-  return { sheets: parseSheets(spec, id), marks: [...marks].sort((a, b) => a[0] - b[0]).map(([t, url]) => ({ t, url })) };
+  return { sheets: parseSheets(spec, id) };
 }
 
 async function suggest(query) {
