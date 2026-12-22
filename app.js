@@ -533,6 +533,7 @@
   //  - Auto on: the next video of the list follows; Auto off: the same video repeats
   // ===========================================================================
   var yt = $('yt'), stage = $('stage'), slide = $('slide'), flash = $('flash'), trk = $('trk');
+  var pipWindow = null, pipToggle = null, pipTitle = null;
   var HINT = 'Swipe up for next • Double-tap left or right to skip';
   var P = {
     queue: [], index: 0, list: [], playlist: '', id: '', title: '',
@@ -601,6 +602,129 @@
     var b = $('b-toggle');
     b.setAttribute('aria-label', P.playing ? 'Pause' : 'Play');
     icon(b, P.playing ? 'pause' : 'play');
+    updatePipControls();
+    try { if (navigator.mediaSession) navigator.mediaSession.playbackState = P.playing ? 'playing' : 'paused'; } catch (e) {}
+  }
+  function updatePipTitle() {
+    if (!pipTitle) return;
+    var known = titles[P.id] || {};
+    pipTitle.textContent = P.title || known.t || 'MTube';
+  }
+  function updatePipControls() {
+    if (pipToggle) pipToggle.textContent = P.playing ? 'Pause' : 'Play';
+    updatePipTitle();
+  }
+  function registerMediaSession() {
+    var ms = navigator.mediaSession;
+    if (!ms) return;
+    try {
+      if (typeof window.MediaMetadata === 'function') {
+        ms.metadata = new window.MediaMetadata({
+          title: P.title || (titles[P.id] || {}).t || 'MTube',
+          artist: (titles[P.id] || {}).a || 'MTube',
+          artwork: P.id ? [{ src: thumb(P.id), sizes: '320x180', type: 'image/jpeg' }] : []
+        });
+      }
+    } catch (e) {}
+    var actions = {
+      play: function () { P.wantsPlay = true; P.playing = true; cmd('playVideo'); playButton(); },
+      pause: function () { P.wantsPlay = false; P.playing = false; cmd('pauseVideo'); playButton(); },
+      nexttrack: function () { step(1); },
+      previoustrack: function () { step(-1); },
+      seekbackward: function (d) { cmd('seekTo', [Math.max(0, P.t - ((d && d.seekOffset) || 10)), true]); },
+      seekforward: function (d) { cmd('seekTo', [Math.min(P.dur || Infinity, P.t + ((d && d.seekOffset) || 10)), true]); },
+      seekto: function (d) { if (d && typeof d.seekTime === 'number') cmd('seekTo', [Math.max(0, d.seekTime), true]); }
+    };
+    Object.keys(actions).forEach(function (name) {
+      try { ms.setActionHandler(name, actions[name]); } catch (e) {}
+    });
+    try { ms.playbackState = P.playing ? 'playing' : 'paused'; } catch (e) {}
+  }
+  function clearMediaSession() {
+    var ms = navigator.mediaSession;
+    if (!ms) return;
+    ['play','pause','nexttrack','previoustrack','seekbackward','seekforward','seekto'].forEach(function (name) {
+      try { ms.setActionHandler(name, null); } catch (e) {}
+    });
+    try { ms.metadata = null; ms.playbackState = 'none'; } catch (e) {}
+  }
+  function showFloatingFallback() {
+    var link = $('playerOpenYoutube');
+    link.href = 'https://www.youtube.com/watch?v=' + encodeURIComponent(P.id);
+    link.textContent = 'Open on YouTube for its floating/background player';
+    link.hidden = false;
+    $('playerStatusText').textContent = 'This browser cannot create a floating window from MTube.';
+    $('playerStatus').hidden = false;
+    $('playerStatus').querySelector('.load-spinner').hidden = true;
+    hint('Use the YouTube link for this browser.', 5000);
+  }
+  function restoreFloatingPlayer(w) {
+    if (!w || pipWindow !== w) return;
+    try { w.removeEventListener('message', handlePlayerMessage); } catch (e) {}
+    if (slide.parentNode !== stage) stage.insertBefore(slide, stage.firstChild);
+    slide.classList.remove('pip-window');
+    stage.classList.remove('pip-active');
+    pipWindow = null; pipToggle = null; pipTitle = null;
+    updateModeButtons();
+  }
+  function closeFloatingPlayer() {
+    var w = pipWindow;
+    if (!w) return;
+    restoreFloatingPlayer(w);
+    try { w.close(); } catch (e) {}
+  }
+  async function openFloatingPlayer() {
+    if (stage.hidden || !P.id) return;
+    if (pipWindow && !pipWindow.closed) { try { pipWindow.focus(); } catch (e) {} return; }
+    var api = window.documentPictureInPicture;
+    if (!api || typeof api.requestWindow !== 'function') { showFloatingFallback(); return; }
+    var w;
+    try {
+      w = await api.requestWindow({ width: 480, height: 320, preferInitialWindowPlacement: true });
+    } catch (e) {
+      showFloatingFallback();
+      return;
+    }
+    pipWindow = w;
+    var d = w.document;
+    d.title = P.title || (titles[P.id] || {}).t || 'MTube';
+    d.body.className = 'mtube-pip-document';
+    var sheet = d.createElement('link');
+    sheet.rel = 'stylesheet';
+    sheet.href = new URL('./style.css?v=89', location.href).href;
+    var sheetReady = new Promise(function (resolve) {
+      sheet.onload = resolve; sheet.onerror = resolve;
+    });
+    d.head.appendChild(sheet);
+    await Promise.race([sheetReady, new Promise(function (resolve) { setTimeout(resolve, 1200); })]);
+
+    var bar = d.createElement('div');
+    bar.id = 'pipBar';
+    pipTitle = d.createElement('span');
+    pipTitle.id = 'pipTitle';
+    pipToggle = d.createElement('button');
+    pipToggle.id = 'pipPlay';
+    pipToggle.type = 'button';
+    pipToggle.addEventListener('click', toggle);
+    var back = d.createElement('button');
+    back.id = 'pipReturn';
+    back.type = 'button';
+    back.textContent = 'Back to MTube';
+    back.addEventListener('click', closeFloatingPlayer);
+    bar.appendChild(pipTitle);
+    bar.appendChild(pipToggle);
+    bar.appendChild(back);
+
+    slide.classList.add('pip-window');
+    d.body.appendChild(slide);
+    d.body.appendChild(bar);
+    stage.classList.add('pip-active');
+    closeList();
+    w.addEventListener('message', handlePlayerMessage);
+    w.addEventListener('pagehide', function () { restoreFloatingPlayer(w); }, { once: true });
+    updatePipControls();
+    registerMediaSession();
+    try { w.focus(); } catch (e) {}
   }
   function paint(t) {
     var d = P.dur;
@@ -619,6 +743,7 @@
     if (!items.length) return;
     learn(items);
     if (stage.hidden) P.scrollY = window.scrollY || document.documentElement.scrollTop || 0;
+    closeFloatingPlayer();
     flushProgress();
     P.queue = items; P.index = 0; P.playlist = '';
     if (!opts.keepList || !P.list.length) P.list = items.slice();
@@ -627,6 +752,7 @@
   }
   function openPlaylist(list) {
     if (stage.hidden) P.scrollY = window.scrollY || document.documentElement.scrollTop || 0;
+    closeFloatingPlayer();
     flushProgress();
     P.queue = []; P.list = []; P.index = -1; P.playlist = list;
     showStage();
@@ -638,7 +764,7 @@
   }
   function showStage() {
     $('setup').hidden = true; stage.hidden = false;
-    stage.classList.remove('controls-hidden');
+    stage.classList.remove('controls-hidden', 'pip-active');
     updateModeButtons(); updateAutoplay();
     hint(HINT, 3500);
   }
@@ -671,6 +797,8 @@
   function videoChanged() {
     var id = P.id;
     if (!id) return;
+    registerMediaSession();
+    updatePipTitle();
     if ($('list').classList.contains('open')) renderList();
     loadPictures(id);
     related(id).then(function (d) {
@@ -682,6 +810,8 @@
   }
   function closePlayer() {
     if (stage.hidden) return;
+    closeFloatingPlayer();
+    clearMediaSession();
     flushProgress();
     P.token++; P.ready = false; P.id = ''; P.playing = false; P.started = false; P.wantsPlay = false; P.dragging = false;
     clearTimeout(P.startTimer); clearTimeout(P.hideTimer); clearTimeout(P.endTimer); stopKeeping();
@@ -759,7 +889,7 @@
   }
 
   // ---- Messages from the YouTube player
-  window.addEventListener('message', function (e) {
+  function handlePlayerMessage(e) {
     if (e.source !== yt.contentWindow || e.origin !== 'https://www.youtube.com' || stage.hidden) return;
     var d; try { d = JSON.parse(e.data); } catch (x) { return; }
     if (!d || typeof d !== 'object') return;
@@ -785,7 +915,7 @@
       P.title = vd.title || '';
       videoChanged();
     }
-    if (vd && vd.title) P.title = vd.title;
+    if (vd && vd.title) { P.title = vd.title; updatePipTitle(); registerMediaSession(); }
     if (P.playlist && Array.isArray(info.playlist) && info.playlist.length) {
       var idsNow = info.playlist.filter(validId);
       if (idsNow.length !== P.list.length || idsNow[0] !== P.list[0].id) {
@@ -828,7 +958,8 @@
       if (P.started) videoEnded();
     }
     playButton();
-  });
+  }
+  window.addEventListener('message', handlePlayerMessage);
   function videoEnded() {
     flushProgress();
     var token = P.token;
@@ -1100,6 +1231,7 @@
   $('b-zoom').addEventListener('click', function () { setZoom(!P.fill); });
   function setAudioOnly(on) { stage.classList.toggle('aud', on); $('b-aud').classList.toggle('on', on); ls('aud', on ? '1' : '0'); if (on) cmd('setPlaybackQuality', ['tiny']); }
   $('b-aud').addEventListener('click', function () { setAudioOnly(!stage.classList.contains('aud')); });
+  $('b-pip').addEventListener('click', openFloatingPlayer);
   $('b-autoplay').addEventListener('click', function () {
     settings.autoplay = !settings.autoplay; ls('autoplay', settings.autoplay ? '1' : '0');
     updateAutoplay(); hint(settings.autoplay ? 'Autoplay on' : 'Autoplay off');
@@ -1187,11 +1319,11 @@
   // Offline shell
   (function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
-    var swUrl='sw.js?v=88';
+    var swUrl='sw.js?v=89';
     if (window.trustedTypes && window.trustedTypes.createPolicy) {
       try {
         swUrl = window.trustedTypes.createPolicy('mtube-sw', { createScriptURL: function (value) {
-          if (value !== 'sw.js?v=88') throw new Error('Blocked service worker URL');
+          if (value !== 'sw.js?v=89') throw new Error('Blocked service worker URL');
           return value;
         } }).createScriptURL(swUrl);
       } catch (e) { return; }
