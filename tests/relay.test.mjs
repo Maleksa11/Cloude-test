@@ -180,6 +180,39 @@ test("Spanish football titles are dropped", async () => {
   assert.deepEqual(data.items.map((v) => v.id), [id(3)]);
 });
 
+test("a refresh reads YouTube's longer list, with the token of the list and not of its filter chips", async () => {
+  const asked = [];
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body), path = new URL(String(url)).pathname;
+    asked.push(body.continuation || path);
+    if (path.endsWith("/search")) return ok({ contents: [] });
+    if (body.continuation) return ok({ onResponseReceivedEndpoints: [{ appendContinuationItemsAction: { continuationItems: [lockup(id(9), "Horror Game Part Two", "CaseOh", "10:00", "1 day ago")] } }] });
+    return ok({ contents: { twoColumnWatchNextResults: { results: { results: { contents: [
+      { videoPrimaryInfoRenderer: { title: { runs: [{ text: "Horror Game Part One" }] } } },
+      { videoSecondaryInfoRenderer: { owner: { videoOwnerRenderer: { title: { runs: [{ text: "CaseOh" }] } } } } }] } },
+      secondaryResults: { secondaryResults: { results: [
+        { relatedChipCloudRenderer: { content: { chips: [{ navigationEndpoint: { continuationCommand: { token: "CHIP" } } }] } } },
+        lockup(id(1), "No More Seats", "CaseOh", "1:23:10", "1 day ago"),
+        { continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token: "LIST" } } } }] } } } } });
+  };
+  const data = await (await get("/api/related/dI_MVjoctJM?deep=1&r=5")).json();
+  assert.ok(asked.includes("LIST") && !asked.includes("CHIP"));
+  assert.deepEqual(data.items.map((v) => v.id).sort(), [id(1), id(9)]);
+  assert.equal((await get("/api/related/dI_MVjoctJM?r=x")).status, 404);
+});
+
+test("timeline pictures: dated chapter pictures and preview sheets, only from YouTube's image host", async () => {
+  const chapter = (t, host = "i.ytimg.com") => ({ macroMarkersListItemRenderer: { onTap: { watchEndpoint: { videoId: "dQw4w9WgXcQ", startTimeSeconds: t } },
+    thumbnail: { thumbnails: [{ url: "https://" + host + "/vi/dQw4w9WgXcQ/hqdefault_" + t * 1000 + ".jpg?rs=a" }] } } });
+  globalThis.fetch = async (url) => new URL(String(url)).pathname.endsWith("/player")
+    ? ok({ storyboards: { playerStoryboardSpecRenderer: { spec: "https://i.ytimg.com/sb/dQw4w9WgXcQ/storyboard3_L$L/$N.jpg?sqp=a|48#27#100#10#10#0#default#rs$A|160#90#100#5#5#2000#M$M#rs$C" } } })
+    : ok({ engagementPanels: [chapter(60), chapter(0), chapter(90, "evil.example")] });
+  const data = await (await get("/api/frames/dQw4w9WgXcQ")).json();
+  assert.deepEqual(data.marks.map((m) => m.t), [0, 60]);
+  assert.equal(data.sheets.length, 1);
+  assert.equal(data.sheets[0].url, "https://i.ytimg.com/sb/dQw4w9WgXcQ/storyboard3_L1/M$M.jpg?sqp=a&sigh=rs%24C");
+});
+
 test("when YouTube fails the relay says so instead of returning an empty list", async () => {
   globalThis.fetch = async () => new Response("no", { status: 500 });
   assert.equal((await get("/api/related/dQw4w9WgXcQ")).status, 502);
@@ -189,7 +222,7 @@ test("when YouTube fails the relay says so instead of returning an empty list", 
 test("each visitor is rate limited", async () => {
   globalThis.fetch = async () => ok({ contents: [] });
   let last;
-  for (let i = 0; i < 60; i++) last = await get("/api/search?q=a" + i, { "CF-Connecting-IP": "203.0.113.9" });
+  for (let i = 0; i < 90; i++) last = await get("/api/search?q=a" + i, { "CF-Connecting-IP": "203.0.113.9" });
   assert.equal(last.status, 429);
   assert.equal((await get("/api/health", { "CF-Connecting-IP": "203.0.113.10" })).status, 200);
 });

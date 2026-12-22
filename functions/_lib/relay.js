@@ -1,10 +1,10 @@
 // MTube relay: the only server code of the site. It runs as a Cloudflare Worker on the
-// same origin as the app and answers three questions for the browser, using YouTube's
-// own web API: search, "up next" (related videos) and search suggestions. No visitor IP, cookie or header is ever forwarded.
+// same origin as the app and answers a few questions for the browser, using YouTube's
+// own web API: search, "up next" (related videos), search suggestions and timeline pictures. No visitor IP, cookie or header is ever forwarded.
 
 const SITE_HOST = "cloude-test.pages.dev";
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
-const RELAY_VERSION = "mtube-relay-5";
+const RELAY_VERSION = "mtube-relay-6";
 const YT_ORIGIN = "https://www.youtube.com";
 const WEB_CLIENT = { clientName: "WEB", clientVersion: "2.20251210.01.00" };
 const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -150,6 +150,14 @@ function findContinuation(node, depth = 0) {
   if (!node || typeof node !== "object" || depth > 40) return "";
   if (node.continuationCommand && typeof node.continuationCommand.token === "string") return node.continuationCommand.token;
   for (const key of Object.keys(node)) { const t = findContinuation(node[key], depth + 1); if (t) return t; }
+  return "";
+}
+
+// The "show more" token at the end of a list (not the tokens of its filter chips).
+function findListEnd(node, depth = 0) {
+  if (!node || typeof node !== "object" || depth > 40) return "";
+  if (node.continuationItemRenderer) return findContinuation(node.continuationItemRenderer);
+  for (const key of Object.keys(node)) { const t = findListEnd(node[key], depth + 1); if (t) return t; }
   return "";
 }
 
@@ -429,7 +437,9 @@ async function search(query, token) {
   return { items, next };
 }
 
-async function related(id) {
+// deep: also YouTube's second page of the same list and a search for the same subject,
+// for a page that must not repeat what was shown before.
+async function related(id, deep = false) {
   const data = await innertube("next", { videoId: id, contentCheckOk: true, racyCheckOk: true });
   const watch = data && data.contents && data.contents.twoColumnWatchNextResults;
   const seed = { title: "", author: "" };
@@ -442,14 +452,24 @@ async function related(id) {
     }
   }
   const list = [];
-  collectVideos(watch && watch.secondaryResults, list, new Set([id]));
+  const seen = new Set([id]);
+  collectVideos(watch && watch.secondaryResults, list, seen);
+  if (deep) {
+    const token = findListEnd(watch && watch.secondaryResults);
+    if (token) {
+      try {
+        const more = await innertube("next", { continuation: token }, 5000);
+        collectVideos(more.onResponseReceivedEndpoints || more.onResponseReceivedCommands || more.continuationContents, list, seen);
+      } catch {}
+    }
+  }
   let ranked = rankRelated(seed, list, true);
   // YouTube's list is sometimes mostly videos it shows everyone. Then the same subject is
   // looked up in YouTube's search, and those results must pass the same test. Unrelated
   // videos are never used to fill the space while there are related ones.
-  if (ranked.length < 12 && seed.title) {
+  if ((deep || ranked.length < 12) && seed.title) {
     try {
-      const found = [], seen = new Set([id, ...list.map((v) => v.id)]);
+      const found = [];
       // The title alone, so other creators on the same subject come up too. The creator is
       // added only when the title says too little by itself ("Mrs Miller…").
       const telling = [...titleTokens(seed.title)].filter((w) => !WEAK_WORDS.has(w)).length;
@@ -461,7 +481,50 @@ async function related(id) {
   }
   if (ranked.length < 4) ranked = rankRelated(seed, list);
   const items = (await withOriginalTitles(ranked)).filter((v) => isPreferredRecommendationText(v.title));
-  return { title: seed.title.slice(0, 300), author: seed.author.slice(0, 120), items: items.slice(0, 30) };
+  return { title: seed.title.slice(0, 300), author: seed.author.slice(0, 120), items: items.slice(0, deep ? 60 : 30) };
+}
+
+// Pictures for the timeline. YouTube sends dated pictures of a video with its chapters;
+// for some videos it also sends the full preview sheets.
+function collectMarks(node, id, out, depth = 0) {
+  if (!node || typeof node !== "object" || depth > 40 || out.size >= 200) return;
+  const m = node.macroMarkersListItemRenderer;
+  if (m) {
+    const at = m.onTap && m.onTap.watchEndpoint;
+    const t = at && Number.isFinite(Number(at.startTimeSeconds)) ? Number(at.startTimeSeconds) : parseClock(ytText(m.timeDescription));
+    const pics = (m.thumbnail && m.thumbnail.thumbnails) || [];
+    const pic = pics[pics.length - 1];
+    if (pic && (!at || !at.videoId || at.videoId === id)) {
+      try { const u = new URL(pic.url); if (u.protocol === "https:" && /^i\d?\.ytimg\.com$/.test(u.hostname) && /\/(?:hq|mq|sd|maxres)default_\d+\.jpg$/.test(u.pathname) && u.pathname.includes("/" + id + "/")) out.set(t, u.href); } catch {}
+    }
+    return;
+  }
+  for (const key of Object.keys(node)) collectMarks(node[key], id, out, depth + 1);
+}
+function parseSheets(spec, id) {
+  const parts = String(spec || "").split("|");
+  let base;
+  try { base = new URL(parts[0]); } catch { return []; }
+  if (base.protocol !== "https:" || !/^i\d?\.ytimg\.com$/.test(base.hostname) || !base.pathname.startsWith("/sb/" + id + "/")) return [];
+  const out = [];
+  parts.slice(1).forEach((level, index) => {
+    const [w, h, count, cols, rows, interval, name, sigh] = level.split("#");
+    if (!(+w > 0 && +h > 0 && +count > 0 && +cols > 0 && +rows > 0) || !String(name).includes("$M")) return;
+    out.push({ url: base.href.replace("$L", String(index)).replace("$N", name) + "&sigh=" + encodeURIComponent(sigh || ""),
+      width: +w, height: +h, count: +count, cols: +cols, rows: +rows, interval: +interval || 0 });
+  });
+  return out.filter((b) => b.width >= 100);
+}
+async function frames(id) {
+  const [next, player] = await Promise.allSettled([
+    innertube("next", { videoId: id, contentCheckOk: true, racyCheckOk: true }),
+    innertube("player", { videoId: id, contentCheckOk: true, racyCheckOk: true }, 5000)
+  ]);
+  const marks = new Map();
+  if (next.status === "fulfilled") collectMarks(next.value, id, marks);
+  const p = player.status === "fulfilled" ? player.value : null;
+  const spec = p && p.storyboards && p.storyboards.playerStoryboardSpecRenderer && p.storyboards.playerStoryboardSpecRenderer.spec;
+  return { sheets: parseSheets(spec, id), marks: [...marks].sort((a, b) => a[0] - b[0]).map(([t, url]) => ({ t, url })) };
 }
 
 async function suggest(query) {
@@ -484,8 +547,8 @@ const buckets = new Map();
 function rateLimited(request, cost) {
   const ip = request.headers.get("CF-Connecting-IP") || "local";
   const now = Date.now();
-  const b = buckets.get(ip) || { tokens: 120, at: now };
-  b.tokens = Math.min(120, b.tokens + (now - b.at) / 1000 * 3);
+  const b = buckets.get(ip) || { tokens: 200, at: now };
+  b.tokens = Math.min(200, b.tokens + (now - b.at) / 1000 * 4);
   b.at = now;
   if (b.tokens < cost) { buckets.set(ip, b); return true; }
   b.tokens -= cost;
@@ -523,12 +586,16 @@ export async function handleApiRequest(request, env = {}) {
     }
 
     const rel = /^related\/([A-Za-z0-9_-]{11})$/.exec(route);
-    if (rel && !params.length) {
+    // r: a refresh number, so a refresh is answered by YouTube and not by the cache.
+    if (rel && only("deep", "r") && ["1", null].includes(url.searchParams.get("deep")) && /^\d{0,6}$/.test(url.searchParams.get("r") || "")) {
       return await cached(request, 1800, async () => {
-        const data = await related(rel[1]);
+        const data = await related(rel[1], url.searchParams.has("deep"));
         return data.items.length ? json(data, 200, 1800) : fail("No related videos.", 503);
       });
     }
+
+    const fr = /^frames\/([A-Za-z0-9_-]{11})$/.exec(route);
+    if (fr && !params.length) return await cached(request, 21600, async () => json(await frames(fr[1]), 200, 21600));
 
     if (route === "suggest" && only("q")) {
       const q = (url.searchParams.get("q") || "").trim();

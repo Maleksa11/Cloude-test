@@ -31,10 +31,9 @@
   var settings = {
     privacy: ls('privacyMode') === '1',
     personalize: ls('personalize') !== '0',
-    autoplay: ls('autoplay') !== '0',
-    fill: ls('fill') === '1'
+    autoplay: ls('autoplay') !== '0'
   };
-  var TOPICS = [['Sports', 'Sports highlights'], ['Gaming', 'Gaming'], ['Cooking', 'Cooking'], ['Quran', 'Quran recitation']];
+  var TOPICS = [['Sports', 'Sports'], ['Gaming', 'Gaming'], ['Cooking', 'Cooking'], ['Quran', 'Quran recitation']];
   var FEED_PAGE = 24, HISTORY_LIMIT = 500, HISTORY_PREVIEW = 3, HISTORY_MAX_AGE = 90 * 864e5;
 
   // ---------------------------------------------------------------------------
@@ -66,7 +65,6 @@
     else { path.setAttribute('d', 'M8 5.5v13l11-6.5z'); path.setAttribute('fill', '#fff'); }
     svg.appendChild(path); target.textContent = ''; target.appendChild(svg);
   }
-  function shuffleSeed() { return Math.floor(Date.now() / 60000); }
 
   // Same-origin JSON API with a timeout and one retry for server hiccups.
   function api(path, timeoutMs) {
@@ -88,10 +86,12 @@
     });
   }
   var relatedCache = Object.create(null);
-  function related(id) {
+  // opts: r (a refresh number: skip every cache), deep (YouTube's longer list)
+  function related(id, opts) {
+    if (opts) return api('/api/related/' + id + '?' + (opts.deep ? 'deep=1&' : '') + 'r=' + (opts.r || 1), 18000);
     var hit = relatedCache[id];
     if (hit && Date.now() - hit.at < 20 * 60000) return hit.p;
-    var p = api('/api/related/' + id, 15000).then(function (d) { return d; });
+    var p = api('/api/related/' + id, 15000);
     relatedCache[id] = { at: Date.now(), p: p };
     p.catch(function () { delete relatedCache[id]; });
     return p;
@@ -101,7 +101,7 @@
   // Watch history (this device only, 90 days)
   // ---------------------------------------------------------------------------
   var titles = Object.create(null); // id -> {t,a,l} learned from lists, used for history
-  function learn(items) { (items || []).forEach(function (v) { if (v && validId(v.id) && !titles[v.id]) titles[v.id] = { t: v.title, a: v.author, l: v.seconds }; }); }
+  function learn(items) { (items || []).forEach(function (v) { if (!v || !validId(v.id)) return; var k = titles[v.id] || {}; titles[v.id] = { t: v.title || k.t || '', a: v.author || k.a || '', l: v.seconds || k.l || 0 }; }); }
 
   function getHist() {
     var raw = lsJson('hist', []), out = [], seen = Object.create(null), now = Date.now();
@@ -150,7 +150,7 @@
       fill.style.width = (e.l > 0 ? Math.min(100, e.p / e.l * 100) : 0) + '%';
       bar.appendChild(fill); copy.appendChild(bar);
       b.appendChild(im); b.appendChild(copy);
-      b.addEventListener('click', function () { openPlayer([{ id: e.i, title: e.t, author: e.a, seconds: e.l }], 0); });
+      b.addEventListener('click', function () { openPlayer([{ id: e.i, title: e.t, author: e.a, seconds: e.l }], { resumeAt: e.p > 5 && (!e.l || e.p < e.l - 20) ? e.p : 0 }); });
       var rm = el('button', 'history-remove'); rm.type = 'button'; rm.setAttribute('aria-label', 'Remove from watch history'); rm.title = 'Remove from watch history';
       icon(rm, 'remove');
       rm.addEventListener('click', function (ev) {
@@ -177,7 +177,7 @@
     b.appendChild(th); b.appendChild(meta);
     b.addEventListener('click', function () {
       var i = list.indexOf(v);
-      openPlayer(list.slice(Math.max(0, i), Math.max(0, i) + 25), 0);
+      openPlayer(list.slice(Math.max(0, i), Math.max(0, i) + 10));
     });
     return b;
   }
@@ -199,154 +199,186 @@
 
   // ---------------------------------------------------------------------------
   // "For you"
+  //
+  // Each recent video is a lane: the videos YouTube shows next to it. The page takes turns
+  // between the lanes, the newest video first and most often. Every page that was shown is
+  // remembered, so a refresh (or opening the app again) brings videos you have not seen.
   // ---------------------------------------------------------------------------
-  var feed = { seq: 0, items: [], pool: [], shown: Object.create(null), seedsUsed: 0, loading: false, done: false, hist: [] };
+  var SHOWN_LIMIT = 240;
+  var feed = { seq: 0, items: [], lanes: [], used: Object.create(null), old: Object.create(null), held: [],
+    hist: [], next: 0, hop: 0, loading: false, done: false, personal: false, stale: false };
 
   function feedHistory() { return (settings.privacy || !settings.personalize) ? [] : getHist(); }
-  function recentlyShown() { return lsJson('feedShown', []); }
-
-  // Scores what YouTube relates to your recent videos. Newer and more fully watched
-  // videos count more; a video several of them lead to ranks higher; nothing you
-  // watched comes back; what topped the page last time moves down so it feels new.
-  function rankFeed(seeds, lists, startWeight) {
-    var watched = Object.create(null), lastTop = Object.create(null), best = Object.create(null), hits = Object.create(null);
-    getHist().forEach(function (e) { watched[e.i] = 1; });
-    recentlyShown().forEach(function (id) { lastTop[id] = 1; });
-    seeds.forEach(function (seed, s) {
-      var list = lists[s]; if (!list) return;
-      var age = (Date.now() - (seed.ts || Date.now())) / 36e5;
-      var w = (startWeight || 1) * Math.pow(0.5, age / 72) * (0.5 + 0.5 * (seed.l > 0 ? Math.min(1, Math.max(seed.p / seed.l, seed.p / 1200)) : 0.6)) * (1 - 0.08 * s);
-      list.forEach(function (v, r) {
-        if (!v || watched[v.id] || feed.shown[v.id]) return;
-        hits[v.id] = (hits[v.id] || 0) + 1;
-        var score = w / (r + 3);
-        if (!best[v.id] || best[v.id].score < score) best[v.id] = { v: v, score: score, why: seed.why };
-      });
-    });
-    return Object.keys(best).map(function (id) {
-      var x = best[id];
-      x.score *= 1 + 0.3 * (hits[id] - 1);
-      if (lastTop[id]) x.score *= 0.35;
-      return x;
-    }).sort(function (a, b) { return b.score - a.score; }).map(function (x) {
-      var v = Object.assign({}, x.v); v.why = x.why; return v;
-    });
-  }
-  function takePage(n) {
-    var out = [], perAuthor = Object.create(null), rest = [];
-    feed.items.forEach(function (v) { perAuthor[v.author] = (perAuthor[v.author] || 0) + 1; });
-    while (feed.pool.length && out.length < n) {
-      var v = feed.pool.shift();
-      if (feed.shown[v.id]) continue;
-      if ((perAuthor[v.author] || 0) >= 4 + Math.floor(feed.items.length / 24) * 2) { rest.push(v); continue; }
-      perAuthor[v.author] = (perAuthor[v.author] || 0) + 1;
-      feed.shown[v.id] = 1; out.push(v);
-    }
-    feed.pool = rest.concat(feed.pool);
-    return out;
-  }
-  function appendFeed(items) {
-    var box = $('feed');
-    items.forEach(function (v) { feed.items.push(v); box.appendChild(makeCard(v, feed.items)); });
-  }
-  function seedOf(e, why) { return { i: e.i, ts: e.ts, p: e.p, l: e.l, why: why + ' ' + String(e.t || '').slice(0, 70) }; }
-
-  function fetchSeeds(seeds, seq) {
-    return Promise.all(seeds.map(function (s) {
-      return related(s.i).then(function (d) { learn(d.items); return d.items; }, function () { return null; });
-    })).then(function (lists) { return seq === feed.seq ? lists : null; });
-  }
-
   // Videos closed within a few seconds were opened by mistake; they shape the page only
   // when there is nothing better.
   function seedHistory() {
     var h = feedHistory(), real = h.filter(function (e) { return e.p >= 8 || !e.l || e.n > 1; });
     return real.length >= 2 ? real : h;
   }
+  function shownBefore() { var a = lsJson('feedShown', []); return Array.isArray(a) ? a.filter(validId) : []; }
+  function rememberShown(items) {
+    var ids = items.map(function (v) { return v.id; }), now = Object.create(null);
+    ids.forEach(function (id) { now[id] = 1; });
+    ls('feedShown', JSON.stringify(ids.concat(shownBefore().filter(function (id) { return !now[id]; })).slice(0, SHOWN_LIMIT)));
+  }
+  function refreshNumber() { return 1 + Math.floor(Math.random() * 999998); }
+
+  function addLane(lane, list) {
+    var watched = Object.create(null);
+    getHist().forEach(function (e) { watched[e.i] = 1; });
+    var fresh = 0;
+    (list || []).forEach(function (v) {
+      if (!v || !validId(v.id) || watched[v.id] || feed.used[v.id]) return;
+      feed.used[v.id] = 1;
+      var item = Object.assign({}, v); item.why = lane.why;
+      if (feed.old[v.id]) { feed.held.push(item); return; }
+      lane.items.push(item); fresh++;
+    });
+    if (feed.lanes.indexOf(lane) < 0) feed.lanes.push(lane);
+    return fresh;
+  }
+  function waiting() { return feed.lanes.reduce(function (n, l) { return n + l.items.length; }, 0); }
+  function takePage(n) {
+    var out = [], per = Object.create(null), cap = 4;
+    function pick(lane) {
+      for (var i = 0; i < lane.items.length; i++) if ((per[lane.items[i].author] || 0) < cap) return i;
+      return -1;
+    }
+    while (out.length < n) {
+      var best = null, at = -1, total = 0;
+      feed.lanes.forEach(function (l) {
+        var i = pick(l); if (i < 0) return;
+        l.credit += l.w; total += l.w;
+        if (!best || l.credit > best.credit) { best = l; at = i; }
+      });
+      if (!best) {
+        if (cap > 90 || !waiting()) break;
+        cap = 99; continue; // only a few creators left: better than a short page
+      }
+      best.credit -= total;
+      var v = best.items.splice(at, 1)[0];
+      per[v.author] = (per[v.author] || 0) + 1; out.push(v);
+    }
+    return out;
+  }
+  function appendFeed(items) {
+    var box = $('feed');
+    items.forEach(function (v) { feed.items.push(v); box.appendChild(makeCard(v, feed.items)); });
+    rememberShown(items);
+  }
+
+  function historyLane(e, turn) {
+    var age = Math.max(0, Date.now() - e.ts) / 36e5, watched = e.l > 0 ? Math.min(1, Math.max(e.p / e.l, e.p / 1200)) : 0.6;
+    return { id: e.i, credit: 0, items: [], why: 'Because you watched: ' + String(e.t || '').slice(0, 70),
+      w: [1, 0.8, 0.66, 0.55, 0.47, 0.4][Math.min(5, turn)] * (0.75 + 0.25 * watched) * Math.pow(0.5, age / 240) };
+  }
+  // Which videos of your history lead the page. Opening the app: the six latest. A refresh
+  // keeps the two latest and draws the others from the last twenty.
+  function chooseSeeds(refresh) {
+    var h = feed.hist;
+    if (!refresh || h.length <= 6) return h.slice(0, 6);
+    var rest = h.slice(2, 20), out = h.slice(0, 2);
+    while (out.length < 6 && rest.length) out.push(rest.splice(Math.floor(Math.random() * rest.length), 1)[0]);
+    return out;
+  }
+  function loadLanes(lanes, seq, opts) {
+    return Promise.all(lanes.map(function (lane) {
+      return related(lane.id, opts).then(function (d) {
+        if (seq !== feed.seq) return 0;
+        learn(d.items); lane.first = lane.first || d.items; return addLane(lane, d.items);
+      }, function () { return 0; });
+    }));
+  }
+  // Videos one step further: what YouTube shows next to the videos of a lane.
+  function hopLanes(n) {
+    var out = [], sources = feed.lanes.filter(function (l) { return l.first && l.first.length && !l.isHop; });
+    for (var i = 0; sources.length && i < n; i++) {
+      var from = sources[(feed.hop + i) % sources.length], v = from.first[Math.floor(Math.random() * Math.min(10, from.first.length))];
+      if (v) out.push({ id: v.id, credit: 0, items: [], isHop: true, w: from.w * 0.7, why: from.why });
+    }
+    feed.hop += n;
+    return out;
+  }
+
+  // refresh: the person asked for new videos, so YouTube is asked again (no cached answers).
   // quiet: keep the current page on screen until the new one is ready.
-  function buildFeed(quiet) {
+  function buildFeed(refresh, quiet) {
     quiet = quiet === true && feed.items.length > 0;
     var seq = ++feed.seq, box = $('feed');
-    feed.items = []; feed.pool = []; feed.shown = Object.create(null); feed.seedsUsed = 0; feed.done = false; feed.loading = true;
-    feed.hist = seedHistory(); feed.stale = false;
+    feed.items = []; feed.lanes = []; feed.used = Object.create(null); feed.old = Object.create(null); feed.held = [];
+    feed.hop = 0; feed.done = false; feed.loading = true; feed.stale = false;
+    shownBefore().forEach(function (id) { feed.old[id] = 1; });
+    feed.hist = seedHistory(); feed.personal = feed.hist.length > 0;
     if (!quiet) skeleton(box, 6);
-    setLoading('feed', false);
-    $('feedRefresh').disabled = true;
-    var personal = feed.hist.length > 0;
-    $('feedTitle').textContent = personal ? 'For you' : 'Popular picks';
+    $('feedLoadingText').textContent = refresh ? 'Finding fresh videos…' : 'Loading videos…';
+    setLoading('feed', !quiet);
+    $('feedRefresh').disabled = true; $('feedRefresh').setAttribute('aria-busy', 'true');
     var hint = $('feedHint');
-    hint.hidden = personal;
+    $('feedTitle').textContent = feed.personal ? 'For you' : 'Popular picks';
+    hint.hidden = feed.personal;
     hint.textContent = settings.personalize ? 'Watch a few videos and this page will learn what you like.'
       : 'Personalized feed is off, so these are general picks. Switch it on in More options to get videos based on what you watch.';
 
     var job;
-    if (personal) {
-      var seeds = feed.hist.slice(0, 6).map(function (e) { return seedOf(e, 'Because you watched:'); });
-      feed.seedsUsed = seeds.length;
-      job = fetchSeeds(seeds, seq).then(function (lists) {
-        if (!lists) return null;
-        var ranked = rankFeed(seeds, lists, 1);
-        if (ranked.length < 12) {
-          // Too little to fill a page: follow YouTube's up-next one step further.
-          var first = (lists[0] || [])[0];
-          if (first) return related(first.id).then(function (d) {
-            learn(d.items);
-            var more = rankFeed([{ i: first.id, ts: Date.now(), p: 0, l: 0, why: 'More like: ' + first.title.slice(0, 70) }], [d.items], 0.5);
-            return ranked.concat(more);
-          }, function () { return ranked; });
-        }
-        return ranked;
+    if (feed.personal) {
+      var seeds = chooseSeeds(refresh), lanes = seeds.map(historyLane);
+      feed.next = refresh ? 0 : seeds.length;
+      job = loadLanes(lanes, seq, refresh ? { r: refreshNumber() } : null).then(function () {
+        if (seq !== feed.seq || waiting() >= FEED_PAGE) return;
+        // Not enough that is new: YouTube's longer list for the latest videos, and what
+        // it shows next to the videos of this page.
+        var r = refreshNumber();
+        return Promise.all([loadLanes(lanes.slice(0, 3), seq, { deep: 1, r: r }), loadLanes(hopLanes(3), seq, { r: r })]);
       });
     } else {
-      var rot = shuffleSeed() % TOPICS.length, topics = TOPICS.slice(rot).concat(TOPICS.slice(0, rot));
-      job = Promise.all(topics.map(function (t) {
-        return api('/api/search?q=' + encodeURIComponent(t[1])).then(function (d) { return d.items; }, function () { return []; });
-      })).then(function (lists) {
-        var out = [], seen = Object.create(null);
-        for (var r = 0; r < 20; r++) lists.forEach(function (l) { var v = l[r]; if (v && !seen[v.id]) { seen[v.id] = 1; out.push(v); } });
-        learn(out);
-        return out;
-      });
+      job = Promise.all(TOPICS.map(function (t) { return topicPage({ q: t[1], w: 1, credit: 0, items: [], why: '' }, seq, 0); }));
     }
-    job.then(function (items) {
-      if (seq !== feed.seq || items == null) return;
-      feed.loading = false; $('feedRefresh').disabled = false;
-      box.textContent = '';
-      if (!items.length && quiet) return;
-      if (!items.length) { message(box, 'Could not load videos right now.', function () { buildFeed(); }); return; }
-      feed.pool = items;
-      var page = takePage(FEED_PAGE);
-      appendFeed(page);
-      ls('feedShown', JSON.stringify(page.slice(0, 12).map(function (v) { return v.id; })));
-      watchSentinel();
-    }, function () {
+    job.then(function () {
       if (seq !== feed.seq) return;
-      feed.loading = false; $('feedRefresh').disabled = false;
-      if (quiet) return; // the page on screen stays
-      message(box, 'Could not load videos right now.', function () { buildFeed(); });
+      feed.loading = false; setLoading('feed', false);
+      $('feedRefresh').disabled = false; $('feedRefresh').setAttribute('aria-busy', 'false');
+      var page = takePage(FEED_PAGE);
+      // Everything new is used up: the ones shown longest ago come back.
+      if (page.length < 12) page = page.concat(feed.held.splice(Math.max(0, feed.held.length - (FEED_PAGE - page.length))));
+      if (!page.length) {
+        if (!quiet) message(box, 'Could not load videos right now.', function () { buildFeed(true); });
+        return;
+      }
+      box.textContent = '';
+      appendFeed(page);
+      watchSentinel();
     });
+  }
+  // General picks: the topics' search results, further pages when the first were shown before.
+  function topicPage(lane, seq, turn) {
+    return api('/api/search?q=' + encodeURIComponent(lane.q) + (lane.token ? '&next=' + encodeURIComponent(lane.token) : '')).then(function (d) {
+      if (seq !== feed.seq) return;
+      learn(d.items); lane.token = d.next || '';
+      addLane(lane, d.items);
+      if (lane.items.length < 6 && lane.token && turn < 3) return topicPage(lane, seq, turn + 1);
+    }, function () {});
   }
 
   function loadMoreFeed() {
     if (feed.loading || feed.done || !feed.items.length || !$('resultsWrap').hidden) return;
-    if (feed.pool.length >= 8) { appendFeed(takePage(FEED_PAGE)); return; }
-    // Pool is low: ask for what YouTube relates to older history, then to videos on the page.
-    var seq = feed.seq, seeds;
-    var older = feed.hist.slice(feed.seedsUsed, feed.seedsUsed + 5);
-    if (older.length) { feed.seedsUsed += older.length; seeds = older.map(function (e) { return seedOf(e, 'Because you watched:'); }); }
-    else {
-      var k = feed.seedsUsed - feed.hist.length;
-      seeds = feed.items.slice(k, k + 4).map(function (v) { return { i: v.id, ts: Date.now(), p: 0, l: 0, why: 'More like: ' + v.title.slice(0, 70) }; });
-      feed.seedsUsed += seeds.length;
-      if (!seeds.length) { if (feed.pool.length) appendFeed(takePage(FEED_PAGE)); else feed.done = true; return; }
+    if (waiting() >= 12) { appendFeed(takePage(FEED_PAGE)); return; }
+    var seq = feed.seq, job;
+    if (feed.personal) {
+      // Older history first, then one step further from what is on the page.
+      var have = Object.create(null);
+      feed.lanes.forEach(function (l) { have[l.id] = 1; });
+      var older = feed.hist.filter(function (e) { return !have[e.i]; }).slice(0, 4).map(function (e) { return historyLane(e, 5); });
+      job = Promise.all([loadLanes(older, seq, null), loadLanes(hopLanes(older.length ? 2 : 5), seq, { r: refreshNumber() })]);
+    } else {
+      job = Promise.all(feed.lanes.filter(function (l) { return l.token; }).map(function (l) { return topicPage(l, seq, 2); }));
     }
-    feed.loading = true; setLoading('feed', true);
-    fetchSeeds(seeds, seq).then(function (lists) {
-      if (!lists || seq !== feed.seq) return;
+    feed.loading = true; $('feedLoadingText').textContent = 'Loading more videos…'; setLoading('feed', true);
+    job.then(function () {
+      if (seq !== feed.seq) return;
       feed.loading = false; setLoading('feed', false);
-      feed.pool = feed.pool.concat(rankFeed(seeds, lists, 0.8));
       var page = takePage(FEED_PAGE);
-      if (page.length) appendFeed(page);
+      feed.dry = page.length ? 0 : (feed.dry || 0) + 1;
+      if (page.length) appendFeed(page); else if (feed.dry > 2) feed.done = true;
       recheck();
     });
   }
@@ -366,12 +398,10 @@
     var seq = ++srch.seq;
     srch.q = q; srch.next = null; srch.items = []; srch.loading = true;
     showResults(true);
-    $('resTitle').textContent = q; $('searchStatus').textContent = '';
-    skeleton($('results'), 6);
-    window.scrollTo(0, 0);
+    $('resTitle').textContent = q; $('results').textContent = ''; $('searchStatus').textContent = 'Searching…';
     api('/api/search?q=' + encodeURIComponent(q)).then(function (d) {
       if (seq !== srch.seq) return;
-      srch.loading = false; $('results').textContent = '';
+      srch.loading = false; $('results').textContent = ''; $('searchStatus').textContent = '';
       srch.next = d.next || null;
       addResults(d.items || []);
       if (!srch.items.length) $('searchStatus').textContent = 'No videos found.';
@@ -379,7 +409,7 @@
     }, function (err) {
       if (seq !== srch.seq) return;
       srch.loading = false;
-      message($('results'), 'Search is not available right now (' + err.message + ').', function () { search(q); });
+      $('searchStatus').textContent = 'Search is temporarily unavailable. Try again or paste a link. (' + err.message + ')';
     });
   }
   function addResults(items) {
@@ -439,7 +469,7 @@
   }
   window.addEventListener('scroll', function () {
     if (!observer) recheck();
-    if (feed.stale && window.scrollY < 300 && stage.hidden && $('resultsWrap').hidden) buildFeed(true);
+    if (feed.stale && window.scrollY < 300 && stage.hidden && $('resultsWrap').hidden) buildFeed(false, true);
   }, { passive: true });
 
   // ---------------------------------------------------------------------------
@@ -462,8 +492,8 @@
     var p = parseLink(text);
     if (!p.vids.length && !p.list) { $('err').textContent = 'No valid link found. Paste a video or playlist link.'; return; }
     $('err').textContent = '';
-    if (p.list) openPlaylist(p.list, p.vids[0] || '');
-    else openPlayer(p.vids.map(function (id) { return { id: id }; }), 0);
+    if (p.list) openPlaylist(p.list);
+    else openPlayer(p.vids.map(function (id) { return { id: id }; }));
   }
   function setLinkMode(on) {
     linkMode = !!on;
@@ -496,36 +526,43 @@
   }
 
   // ===========================================================================
-  // Player
+  // Player. Taps, swipes, buttons and endings behave exactly as in the original app:
+  //  - a tap on the screen only shows or hides the buttons; the round button pauses
+  //  - double tap on the left or right third skips 10 seconds
+  //  - swipe up / down: next / previous, going round the list
+  //  - Auto on: the next video of the list follows; Auto off: the same video repeats
   // ===========================================================================
-  var yt = $('yt'), stage = $('stage'), slide = $('slide'), flash = $('flash');
+  var yt = $('yt'), stage = $('stage'), slide = $('slide'), flash = $('flash'), trk = $('trk');
+  var HINT = 'Swipe up for next • Double-tap left or right to skip';
   var P = {
-    queue: [], index: 0, playlist: '', id: '', title: '',
-    state: -1, playing: false, started: false, t: 0, dur: 0, clockAt: 0,
-    ready: false, loadToken: 0, recorded: Object.create(null), lastSave: 0, rec: [], recFor: '',
-    dragging: false, native: false, hideTimer: 0, tab: 'playlist'
+    queue: [], index: 0, list: [], playlist: '', id: '', title: '',
+    playing: false, wantsPlay: false, started: false, t: 0, dur: 0, clockAt: 0, remoteAt: 0, resumeAt: 0,
+    ready: false, token: 0, recorded: 0, lastSave: 0, rec: [], recFor: '',
+    dragging: false, busy: false, fill: false, tab: 'playlist', lastTap: 0,
+    hideTimer: 0, startTimer: 0, endTimer: 0, scrollY: 0
   };
 
   function cmd(func, args) {
     try { yt.contentWindow.postMessage(JSON.stringify({ event: 'command', func: func, args: args || [] }), 'https://www.youtube.com'); } catch (e) {}
   }
-  // The player opens in the video's own language. Otherwise YouTube translates the title it
-  // shows, and may pick a dubbed sound track.
-  function playerLang(id) {
-    var known = titles[id] || {};
-    return /[\u0600-\u06FF]/.test(known.t || '') ? 'ar' : 'en';
+  // Subtitles are always off. YouTube switches them on by itself, again for every video.
+  var lastCaptionsOff = 0;
+  function captionsOff() {
+    lastCaptionsOff = Date.now();
+    cmd('setOption', ['captions', 'track', {}]);
+    cmd('unloadModule', ['captions']); cmd('unloadModule', ['cc']);
   }
   function embedUrl(id, start, list) {
-    var q = P.native ? 'autoplay=1&controls=1&playsinline=0&fs=1&rel=0&iv_load_policy=3&enablejsapi=1'
-      : 'autoplay=1&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&disablekb=1&fs=0&cc_load_policy=0&enablejsapi=1';
+    var q = 'autoplay=1&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&disablekb=1&fs=0&enablejsapi=1';
+    // The player's language is the video's own, so YouTube does not translate its title.
+    if (id) q += '&hl=' + (/[\u0600-\u06FF]/.test((titles[id] || {}).t || '') ? 'ar' : 'en');
     try { if (/^https?:/.test(location.href)) q += '&origin=' + encodeURIComponent(location.origin); } catch (e) {}
     if (start > 1) q += '&start=' + Math.floor(start);
-    if (id) q += '&hl=' + playerLang(id);
     return list ? 'https://www.youtube.com/embed/videoseries?list=' + encodeURIComponent(list) + '&' + q
       : 'https://www.youtube.com/embed/' + id + '?' + q;
   }
   // A new frame per player. Pointing an existing frame at a new address adds an entry to the
-  // browser's history, and then the close button only undid that entry.
+  // browser's history, and the back gesture would then only undo that entry.
   function newFrame(src, onload) {
     var f = yt.cloneNode(false);
     f.removeAttribute('src');
@@ -536,11 +573,12 @@
     yt = f;
   }
   function listen(token) {
-    [0, 300, 800, 1500, 2500].forEach(function (d) {
+    [0, 350, 800, 1400, 2200].forEach(function (d) {
       setTimeout(function () {
-        if (token !== P.loadToken) return;
+        if (token !== P.token || stage.hidden) return;
         try { yt.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), 'https://www.youtube.com'); } catch (e) {}
-        cmd('addEventListener', ['onStateChange']); cmd('addEventListener', ['onError']);
+        ['onStateChange', 'onError', 'onAutoplayBlocked'].forEach(function (n) { cmd('addEventListener', [n]); });
+        if (P.wantsPlay && !P.started) setTimeout(function () { if (token === P.token && P.wantsPlay && !P.started) cmd('playVideo'); }, 120);
       }, d);
     });
   }
@@ -551,10 +589,11 @@
     box.hidden = false;
     box.querySelector('.load-spinner').hidden = mode !== 'loading';
     if (mode === 'loading') text.textContent = 'Loading video…';
-    else if (mode === 'tap') text.textContent = 'Video is ready. Tap Play if it does not start.';
     else if (code === 101 || code === 150) text.textContent = 'This video cannot be played inside an embedded player.';
     else if (code === 100) text.textContent = 'This video may be private, removed, or unavailable.';
-    else text.textContent = 'YouTube could not play this video' + (code ? ' (error ' + code + ').' : '.');
+    else if (code === 153) text.textContent = 'YouTube did not receive this site’s Referer identity (error 153).';
+    else if (code === 5) text.textContent = 'YouTube could not play this video in the current HTML5 player (error 5).';
+    else text.textContent = code ? 'YouTube playback error code: ' + code + '.' : 'YouTube could not play this video. Try another video.';
     open.href = 'https://www.youtube.com/watch?v=' + encodeURIComponent(P.id);
     open.hidden = mode === 'loading' || !P.id;
   }
@@ -569,292 +608,361 @@
     $('tmCurrent').textContent = fmt(t);
     $('tmDuration').textContent = fmt(d);
   }
+  function hint(t, ms) { var h = $('hint'); h.textContent = t; h.style.opacity = 1; clearTimeout(hint.t); hint.t = setTimeout(function () { h.style.opacity = 0; }, ms || 2600); }
 
-  function openPlayer(items, index) {
+  // ---- Opening and closing
+  // opts.keepList: "My list" stays as it is (a recommended video was chosen).
+  // opts.resumeAt: second to continue from (a video of "Recently watched").
+  function openPlayer(items, opts) {
+    opts = opts || {};
     items = (items || []).filter(function (v) { return v && validId(v.id); });
     if (!items.length) return;
-    learn(items.map(function (v) { return { id: v.id, title: v.title, author: v.author, seconds: v.seconds }; }));
-    P.queue = items; P.index = Math.max(0, Math.min(index || 0, items.length - 1)); P.playlist = '';
-    startStage();
-    var first = P.queue[P.index];
-    loadIntoFrame(first.id, resumeAt(first.id));
-  }
-  function openPlaylist(list, firstId) {
-    P.queue = []; P.index = 0; P.playlist = list;
-    startStage();
-    P.loadToken++;
-    var token = P.loadToken;
-    P.id = firstId || ''; P.started = false;
-    newFrame(embedUrl('', 0, list), function () { if (token === P.loadToken) listen(token); });
-    setStatus('loading');
-  }
-  function startStage() {
-    if (stage.hidden) {
-      P.scrollY = window.scrollY;
-      try { history.pushState({ mtubePlayer: 1 }, ''); } catch (e) {}
-    }
-    $('setup').hidden = true; stage.hidden = false;
-    slide.className = settings.fill ? 'fill' : 'fit';
-    updateModeButtons(); updateAutoplay();
-    closeList();
-    revealControls();
-    var h = $('hint'); h.textContent = 'Swipe up for next • Double-tap left or right to skip'; h.style.opacity = 1;
-    setTimeout(function () { h.style.opacity = 0; }, 3000);
-  }
-  function resumeAt(id) {
-    var e = getHist().filter(function (x) { return x.i === id; })[0];
-    return e && e.p > 15 && (!e.l || e.p < e.l - 25) ? e.p : 0;
-  }
-  // First video: a fresh embedded player. Every next video: the same player loads it,
-  // which is much faster than building a new player.
-  function loadIntoFrame(id, start) {
+    learn(items);
+    if (stage.hidden) P.scrollY = window.scrollY || document.documentElement.scrollTop || 0;
     flushProgress();
-    P.id = id; P.t = start || 0; P.dur = (P.queue[P.index] && P.queue[P.index].seconds) || 0;
-    P.started = false; P.playing = false; P.rec = []; P.recFor = '';
-    paint(P.t); playButton(); setStatus('loading'); hideSeekPreview();
-    if (P.ready && !P.playlist && P.lang === playerLang(id)) {
-      cmd('loadVideoById', [{ videoId: id, startSeconds: start || 0 }]);
-    } else {
-      P.loadToken++;
-      var token = P.loadToken;
-      P.ready = false; P.lang = playerLang(id);
-      newFrame(embedUrl(id, start, ''), function () { if (token === P.loadToken) { P.ready = true; listen(token); } });
-    }
-    clearTimeout(P.startTimer);
-    P.startTimer = setTimeout(function () { if (!P.started && !stage.hidden) setStatus('tap'); }, 12000);
-    if ($('list').classList.contains('open')) renderList();
-    // Start fetching what comes next while the video loads.
-    related(id).then(function (d) { learn(d.items); if (P.id === id) { P.rec = d.items; P.recFor = id; if (P.tab === 'recommendations') renderList(); } }, function () {});
+    P.queue = items; P.index = 0; P.playlist = '';
+    if (!opts.keepList || !P.list.length) P.list = items.slice();
+    showStage();
+    loadVideo(items[0], opts.resumeAt || 0, true);
   }
-
+  function openPlaylist(list) {
+    if (stage.hidden) P.scrollY = window.scrollY || document.documentElement.scrollTop || 0;
+    flushProgress();
+    P.queue = []; P.list = []; P.index = -1; P.playlist = list;
+    showStage();
+    resetVideo('', 0);
+    var token = ++P.token;
+    P.ready = false;
+    newFrame(embedUrl('', 0, list), function () { if (token === P.token) { P.ready = true; listen(token); } });
+    armStartTimer(token);
+  }
+  function showStage() {
+    $('setup').hidden = true; stage.hidden = false;
+    stage.classList.remove('controls-hidden');
+    updateModeButtons(); updateAutoplay();
+    hint(HINT, 3500);
+  }
+  function resetVideo(v, start) {
+    clearTimeout(P.endTimer);
+    P.id = v ? v.id : ''; P.title = ''; P.t = start || 0; P.dur = (v && v.seconds) || (titles[P.id] || {}).l || 0;
+    P.started = false; P.playing = false; P.wantsPlay = true; P.rec = []; P.recFor = ''; P.clockAt = 0;
+    paint(P.t); playButton(); setStatus('loading'); hideSeekPreview();
+  }
+  // The first video gets a new embedded player; the next ones load into the same player,
+  // which is faster and keeps the permission to play with sound.
+  function loadVideo(v, start, fresh) {
+    resetVideo(v, start);
+    if (P.ready && !fresh) cmd('loadVideoById', [{ videoId: v.id, startSeconds: start || 0 }]);
+    var token = ++P.token;
+    if (!P.ready || fresh) {
+      P.ready = false;
+      newFrame(embedUrl(v.id, start, ''), function () { if (token === P.token) { P.ready = true; listen(token); } });
+    }
+    armStartTimer(token);
+    videoChanged();
+  }
+  function armStartTimer(token) {
+    clearTimeout(P.startTimer);
+    P.startTimer = setTimeout(function () {
+      if (token !== P.token || P.started || stage.hidden) return;
+      P.wantsPlay = false; P.playing = false; setStatus(''); playButton(); // the round button starts it
+    }, 14000);
+  }
+  function videoChanged() {
+    var id = P.id;
+    if (!id) return;
+    if ($('list').classList.contains('open')) renderList();
+    loadPictures(id);
+    related(id).then(function (d) {
+      learn(d.items);
+      if (P.id !== id) return;
+      P.rec = d.items; P.recFor = id;
+      if ($('list').classList.contains('open') && P.tab === 'recommendations') renderList();
+    }, function () {});
+  }
   function closePlayer() {
     if (stage.hidden) return;
     flushProgress();
-    P.loadToken++; P.ready = false; P.id = ''; P.playing = false; P.started = false;
-    clearTimeout(P.startTimer); clearTimeout(P.hideTimer);
+    P.token++; P.ready = false; P.id = ''; P.playing = false; P.started = false; P.wantsPlay = false; P.dragging = false;
+    clearTimeout(P.startTimer); clearTimeout(P.hideTimer); clearTimeout(P.endTimer);
     newFrame('');
-    stage.hidden = true; $('setup').hidden = false;
-    land(false); closeList(); setStatus(''); setNative(false, false);
-    stage.classList.remove('scrubbing');
+    stage.hidden = true; stage.classList.remove('controls-hidden', 'scrubbing'); $('setup').hidden = false;
+    setStatus(''); closeList(); hideSeekPreview();
+    land(false, true); setZoom(false);
     drawHistory();
-    // "For you" counts the video you just watched right away.
-    // Near the top it changes at once; further down your place is kept and the page
-    // refreshes when you come back up.
     window.scrollTo(0, P.scrollY || 0);
-    if (feedNeedsRebuild) {
-      feedNeedsRebuild = false;
-      if ((P.scrollY || 0) < 1400 || !$('resultsWrap').hidden) buildFeed(true); else feed.stale = true;
+    // "For you" counts what you just watched. Near the top it changes at once; further
+    // down your place is kept and it changes when you come back up.
+    if (P.watchedNew) {
+      P.watchedNew = false;
+      if (P.scrollY < 1400 || !$('resultsWrap').hidden) buildFeed(false, true); else feed.stale = true;
     }
   }
-  var feedNeedsRebuild = false;
+  function flushProgress() { if (P.id && P.started && P.t > 0) saveProgress(P.id, P.t, P.dur); }
 
-  function flushProgress() {
-    if (P.id && P.started && P.t > 0) saveProgress(P.id, P.t, P.dur);
+  // ---- Next and previous
+  function step(dir) {
+    if (P.playlist) { cmd(dir > 0 ? 'nextVideo' : 'previousVideo'); return; }
+    var n = P.queue.length; if (!n) return;
+    flushProgress();
+    P.index = (P.index + dir + n) % n;
+    loadVideo(P.queue[P.index], 0, false);
+  }
+  function go(dir) {
+    if (P.busy) return; P.busy = true;
+    slide.style.transition = 'transform .2s ease,opacity .2s ease';
+    slide.style.transform = 'translateY(' + (dir > 0 ? -18 : 18) + '%)'; slide.style.opacity = '0';
+    setTimeout(function () {
+      if (!stage.hidden) step(dir);
+      slide.style.transition = 'none';
+      slide.style.transform = 'translateY(' + (dir > 0 ? 18 : -18) + '%)';
+      void slide.offsetWidth;
+      slide.style.transition = 'transform .22s ease,opacity .22s ease';
+      slide.style.transform = 'translateY(0)'; slide.style.opacity = '1';
+      revealControls();
+      setTimeout(function () { P.busy = false; }, 230);
+    }, 200);
   }
 
-  function goTo(i) {
-    if (P.playlist) { cmd(i > P.index ? 'nextVideo' : 'previousVideo'); return; }
-    if (i < 0 || i >= P.queue.length) return;
-    P.index = i;
-    loadIntoFrame(P.queue[i].id, resumeAt(P.queue[i].id));
-  }
-  // Next: the next video in the list, or, at the end, what YouTube plays next.
-  function next() {
-    if (P.playlist) { cmd('nextVideo'); return; }
-    if (P.index + 1 < P.queue.length) { goTo(P.index + 1); return; }
-    var watched = Object.create(null);
-    getHist().forEach(function (e) { watched[e.i] = 1; });
-    P.queue.forEach(function (v) { watched[v.id] = 1; });
-    var pick = function (list) { return (list || []).filter(function (v) { return !watched[v.id]; })[0]; };
-    var p = P.recFor === P.id ? Promise.resolve({ items: P.rec }) : related(P.id);
-    p.then(function (d) {
-      var v = pick(d.items);
-      if (!v) { hint('No more videos'); return; }
-      P.queue.push(v); goTo(P.queue.length - 1);
-    }, function () { hint('Could not load the next video'); });
-  }
-  function prev() {
-    if (P.t > 5) { seek(0); return; }
-    if (P.playlist) { cmd('previousVideo'); return; }
-    if (P.index > 0) goTo(P.index - 1); else seek(0);
-  }
-  function hint(t) { var h = $('hint'); h.textContent = t; h.style.opacity = 1; clearTimeout(hint.t); hint.t = setTimeout(function () { h.style.opacity = 0; }, 2200); }
-
-  function play() { cmd('playVideo'); P.playing = true; playButton(); }
-  function pause() { cmd('pauseVideo'); P.playing = false; playButton(); }
   function toggle() {
-    if (P.playing) pause(); else play();
-    icon(flash, P.playing ? 'play' : 'pause');
-    flash.classList.add('show'); setTimeout(function () { flash.classList.remove('show'); }, 420);
-    revealControls();
+    if (P.playing) { P.playing = false; P.wantsPlay = false; cmd('pauseVideo'); icon(flash, 'pause'); }
+    else { P.playing = true; P.wantsPlay = true; if (!P.started) setStatus('loading'); cmd('playVideo'); icon(flash, 'play'); }
+    playButton();
+    if (P.playing) revealControls(); else keepControls();
+    flash.classList.add('show'); setTimeout(function () { flash.classList.remove('show'); }, 450);
   }
   function seek(t) {
     t = Math.max(0, +t || 0);
-    if (P.dur) t = Math.min(t, Math.max(0, P.dur - 0.5));
-    cmd('seekTo', [t, true]); P.t = t; P.clockAt = Date.now(); paint(t);
-  }
-  function skip(sec) {
-    seek(P.t + sec);
-    flash.textContent = (sec > 0 ? '+' : '−') + Math.abs(sec);
-    flash.classList.add('show'); setTimeout(function () { flash.classList.remove('show'); }, 420);
+    if (P.dur) t = Math.min(t, Math.max(0, P.dur - 0.25));
+    cmd('seekTo', [t, true]); P.t = t; P.clockAt = P.remoteAt = Date.now(); paint(t);
   }
 
-  // Messages from the YouTube player
+  // ---- Messages from the YouTube player
   window.addEventListener('message', function (e) {
-    if (e.source !== yt.contentWindow || e.origin !== 'https://www.youtube.com') return;
+    if (e.source !== yt.contentWindow || e.origin !== 'https://www.youtube.com' || stage.hidden) return;
     var d; try { d = JSON.parse(e.data); } catch (x) { return; }
     if (!d || typeof d !== 'object') return;
-    if (d.event === 'onError') {
-      var code = Number(d.info && typeof d.info === 'object' ? d.info.errorCode : d.info);
-      setStatus('error', code); P.playing = false; playButton();
-      // Like YouTube: an unplayable video is skipped when autoplay is on.
-      if (settings.autoplay && !P.playlist && P.index + 1 < P.queue.length) {
-        var at = P.id; setTimeout(function () { if (P.id === at) next(); }, 1800);
-      }
+    if (d.event === 'apiInfoDelivery') {
+      var cc = d.info && d.info.captions;
+      if (cc && cc.track && cc.track.languageCode && Date.now() - lastCaptionsOff > 400) captionsOff();
       return;
     }
-    var state = d.event === 'onStateChange' ? d.info : (d.info && typeof d.info.playerState === 'number' ? d.info.playerState : null);
-    var info = d.info && typeof d.info === 'object' ? d.info : {};
-    if (info.videoData && validId(info.videoData.video_id) && info.videoData.video_id !== P.id) {
-      // The player moved to another video by itself (playlist).
-      flushProgress();
-      P.id = info.videoData.video_id; P.started = false; P.t = 0; P.dur = 0; P.rec = []; P.recFor = '';
+    if (d.event === 'onAutoplayBlocked') { clearTimeout(P.startTimer); P.wantsPlay = false; P.playing = false; setStatus(''); playButton(); return; }
+    if (d.event === 'onError') {
+      var code = Number(d.info && typeof d.info === 'object' ? (d.info.errorCode || d.info.code) : d.info);
+      clearTimeout(P.startTimer); P.wantsPlay = false; P.playing = false;
+      setStatus('error', code); playButton();
+      return;
     }
-    if (info.videoData && info.videoData.title) P.title = info.videoData.title;
+    var info = d.info && typeof d.info === 'object' ? d.info : {};
+    var state = d.event === 'onStateChange' ? d.info : info.playerState;
+    var vd = info.videoData;
+    if (vd && validId(vd.video_id) && vd.video_id !== P.id) {
+      if (!P.playlist) return; // a late message of the previous video
+      flushProgress();
+      resetVideo({ id: vd.video_id }, 0); P.token++; P.wantsPlay = true;
+      P.title = vd.title || '';
+      videoChanged();
+    }
+    if (vd && vd.title) P.title = vd.title;
     if (P.playlist && Array.isArray(info.playlist) && info.playlist.length) {
-      P.queue = info.playlist.filter(validId).map(function (id) { return titles[id] ? { id: id, title: titles[id].t, author: titles[id].a, seconds: titles[id].l } : { id: id }; });
+      var idsNow = info.playlist.filter(validId);
+      if (idsNow.length !== P.list.length || idsNow[0] !== P.list[0].id) {
+        P.queue = idsNow.map(function (id) { var k = titles[id] || {}; return { id: id, title: k.t, author: k.a, seconds: k.l }; });
+        P.list = P.queue.slice();
+        if ($('list').classList.contains('open')) renderList();
+      }
       if (typeof info.playlistIndex === 'number') P.index = info.playlistIndex;
     }
-    if (typeof info.duration === 'number' && info.duration > 0) P.dur = info.duration;
+    if (typeof info.duration === 'number' && info.duration > 0) { P.dur = info.duration; if (!P.dragging) paint(P.t); }
     if (typeof info.currentTime === 'number' && info.currentTime >= 0 && !P.dragging) {
-      P.t = info.currentTime; P.clockAt = Date.now(); paint(P.t);
-      if (P.started && Date.now() - P.lastSave > 10000) { P.lastSave = Date.now(); saveProgress(P.id, P.t, P.dur); }
+      P.t = info.currentTime; P.clockAt = P.remoteAt = Date.now(); paint(P.t);
+      if (P.started && P.t > 0 && Date.now() - P.lastSave > 10000) { P.lastSave = Date.now(); saveProgress(P.id, P.t, P.dur); }
     }
-    if (state === null || state === undefined) return;
-    P.state = state;
-    if (P.dragging) return; // the drag paused it and will resume it
+    if (typeof state !== 'number' || P.dragging) return; // a drag pauses the video and resumes it
     if (state === 1) {
-      setStatus(''); P.playing = true;
-      if (!P.started) {
-        P.started = true;
-        if (!P.recorded[P.id]) {
-          P.recorded[P.id] = 1;
-          var known = titles[P.id] || {};
-          recordWatch(P.id, { t: known.t || P.title, a: known.a, l: P.dur || known.l, p: Math.floor(P.t) });
-          feedNeedsRebuild = true;
-        }
-        cmd('unloadModule', ['captions']);
+      clearTimeout(P.startTimer); setStatus('');
+      P.playing = true; P.wantsPlay = false; P.started = true;
+      captionsOff();
+      if (P.recorded !== P.token) {
+        P.recorded = P.token; P.watchedNew = true;
+        var known = titles[P.id] || {};
+        recordWatch(P.id, { t: known.t || P.title, a: known.a, l: P.dur || known.l, p: Math.floor(P.t) });
+        cmd('getDuration');
+        if (stage.classList.contains('aud')) cmd('setPlaybackQuality', ['tiny']);
       }
-      scheduleHide();
+      revealControls();
     } else if (state === 2) {
-      P.playing = false; revealControls(true);
+      P.playing = false; keepControls();
+      if (!P.started && P.wantsPlay) setStatus('');
     } else if (state === 0) {
-      P.playing = false; flushProgress();
-      if (settings.autoplay) next(); else revealControls(true);
+      P.playing = false; keepControls();
+      if (P.started) videoEnded();
     }
     playButton();
   });
-  // Smooth clock between player reports
-  setInterval(function () {
-    if (stage.hidden || !P.playing || P.dragging || !P.dur) return;
-    var now = Date.now(), dt = (now - (P.clockAt || now)) / 1000;
-    if (dt > 0 && dt < 2) { P.t = Math.min(P.dur, P.t + dt); paint(P.t); }
-    P.clockAt = now;
-  }, 250);
-
-  // ---- Controls visibility
-  function revealControls(stay) {
-    stage.classList.remove('controls-hidden');
-    clearTimeout(P.hideTimer);
-    if (!stay) scheduleHide();
+  function videoEnded() {
+    flushProgress();
+    var token = P.token;
+    clearTimeout(P.endTimer);
+    if (!settings.autoplay || (!P.playlist && P.queue.length < 2)) { cmd('seekTo', [0, true]); cmd('playVideo'); return; }
+    if (P.playlist) return; // YouTube goes on with its playlist
+    P.endTimer = setTimeout(function () { if (token === P.token && !P.playing && !stage.hidden) go(1); }, 320);
   }
+  // Smooth clock between the player's reports
+  setInterval(function () {
+    if (stage.hidden || !P.playing || P.dragging || !P.dur || !P.started) return;
+    var now = Date.now(), dt = (now - (P.clockAt || now)) / 1000;
+    P.clockAt = now;
+    if (now - P.remoteAt > 1800 && dt > 0 && dt < 2) { P.t = Math.min(P.dur, P.t + dt); paint(P.t); }
+    if (now - P.remoteAt > 1000) cmd('getCurrentTime');
+  }, 500);
+
+  // ---- Showing and hiding the buttons
+  function keepControls() { clearTimeout(P.hideTimer); stage.classList.remove('controls-hidden'); }
   function scheduleHide() {
     clearTimeout(P.hideTimer);
+    if (stage.hidden || !P.playing || $('list').classList.contains('open')) return;
     P.hideTimer = setTimeout(function () {
-      if (P.playing && !P.dragging && !P.native && !$('list').classList.contains('open')) stage.classList.add('controls-hidden');
-    }, 3000);
+      if (stage.hidden || !P.playing || $('list').classList.contains('open')) return;
+      if (P.dragging) { scheduleHide(); return; }
+      stage.classList.add('controls-hidden');
+    }, 2800);
   }
+  function revealControls() { if (stage.hidden) return; stage.classList.remove('controls-hidden'); scheduleHide(); }
 
-  // ---- Gestures on the video: tap, double tap to skip, swipe for next / previous
+  // ---- Touch
+  function rot() { return stage.classList.contains('land') && window.innerHeight > window.innerWidth; }
+  function tap(x) {
+    var wasHidden = stage.classList.contains('controls-hidden');
+    var now = Date.now(), w = rot() ? window.innerHeight : window.innerWidth, side = x < w / 3 ? -1 : (x > w * 2 / 3 ? 1 : 0);
+    if (side && P.lastTap && now - P.lastTap < 320) {
+      P.lastTap = 0; seek(P.t + side * 10);
+      flash.textContent = side > 0 ? '+10' : '−10';
+      flash.classList.add('show'); setTimeout(function () { flash.classList.remove('show'); }, 450);
+      if (!wasHidden) scheduleHide();
+      return;
+    }
+    P.lastTap = side ? now : 0;
+    if (wasHidden) { revealControls(); return; }
+    clearTimeout(P.hideTimer); stage.classList.add('controls-hidden');
+  }
   (function () {
-    var touch = $('touch'), sx = 0, sy = 0, st = 0, lastTap = 0, tapTimer = 0, moved = false;
-    function rotated() { return stage.classList.contains('land') && window.innerHeight > window.innerWidth; }
-    touch.addEventListener('pointerdown', function (e) { sx = e.clientX; sy = e.clientY; st = Date.now(); moved = false; });
-    touch.addEventListener('pointermove', function (e) { if (Math.abs(e.clientX - sx) > 12 || Math.abs(e.clientY - sy) > 12) moved = true; });
-    touch.addEventListener('pointerup', function (e) {
-      var dx = e.clientX - sx, dy = e.clientY - sy;
-      if (rotated()) { var t = dx; dx = dy; dy = -t; }
-      if (Math.abs(dy) > 70 && Math.abs(dy) > Math.abs(dx) * 1.4 && Date.now() - st < 700) {
-        if (dy < 0) next(); else prev();
-        return;
-      }
-      if (moved) return;
-      var now = Date.now(), r = touch.getBoundingClientRect();
-      var pos = rotated() ? (e.clientY - r.top) / r.height : (e.clientX - r.left) / r.width;
-      if (now - lastTap < 300) {
-        clearTimeout(tapTimer); lastTap = 0;
-        if (pos < 0.4) skip(-10); else if (pos > 0.6) skip(10); else toggle();
-        return;
-      }
-      lastTap = now;
-      tapTimer = setTimeout(function () {
-        if (stage.classList.contains('controls-hidden')) revealControls();
-        else toggle();
-      }, 260);
+    var t = $('touch'), start = null;
+    t.addEventListener('pointerdown', function (e) {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e.pointerType !== 'mouse' && e.cancelable) e.preventDefault();
+      start = { id: e.pointerId, x: e.clientX, y: e.clientY, at: Date.now() };
+      try { t.setPointerCapture(e.pointerId); } catch (x) {}
+    }, { passive: false });
+    t.addEventListener('pointerup', function (e) {
+      var g = start; if (!g || g.id !== e.pointerId) return; start = null;
+      var dx = e.clientX - g.x, dy = e.clientY - g.y;
+      if (rot()) { var tx = dx; dx = dy; dy = -tx; }
+      if (Math.abs(dy) > 50 && Math.abs(dy) > Math.abs(dx)) go(dy < 0 ? 1 : -1);
+      else if (Math.abs(dy) < 12 && Math.abs(dx) < 12 && Date.now() - g.at < 500) tap(rot() ? e.clientY : e.clientX);
     });
+    t.addEventListener('pointercancel', function () { start = null; });
   })();
+  // While the player is open a long press is a player gesture, never text selection.
+  ['selectstart', 'contextmenu', 'dragstart'].forEach(function (n) {
+    document.addEventListener(n, function (e) { if (!stage.hidden && e.cancelable) e.preventDefault(); }, true);
+  });
+  document.addEventListener('selectionchange', function () {
+    if (stage.hidden) return;
+    var s = window.getSelection(); if (s && s.rangeCount) s.removeAllRanges();
+  });
 
-  // ---- Seek bar. While you drag, the paused video itself jumps to that second, so you
-  // see the real picture, on every video and without asking any server for previews.
-  var scrub = { at: 0, timer: 0, want: 0, resume: false };
+  // ---- Timeline. The small picture is YouTube's own preview picture of that second when
+  // YouTube gives it, and otherwise the nearest picture it publishes of the video. While you
+  // drag, the video itself also moves, so the big picture is always the exact second.
+  var pics = { id: '', sheet: null, marks: [] }, picsCache = Object.create(null), loadedPics = Object.create(null);
+  function preload(url) { if (loadedPics[url]) return; loadedPics[url] = new Image(); loadedPics[url].src = url; }
+  function publicMarks(id, dur) {
+    return dur > 0 ? [0.25, 0.5, 0.75].map(function (f, i) { return { t: dur * f, url: 'https://i.ytimg.com/vi/' + id + '/mq' + (i + 1) + '.jpg' }; }) : [];
+  }
+  function loadPictures(id) {
+    pics = { id: id, sheet: null, marks: [] };
+    picsCache[id] = picsCache[id] || api('/api/frames/' + id, 10000);
+    picsCache[id].then(function (d) {
+      if (P.id !== id) return;
+      var s = (d.sheets || []).slice().sort(function (a, b) { return a.width - b.width; })[0];
+      pics.sheet = s || null; pics.marks = d.marks || [];
+      if (s) { for (var i = 0; i < Math.min(6, Math.ceil(s.count / (s.cols * s.rows))); i++) preload(s.url.replace('$M', String(i))); }
+      else pics.marks.slice(0, 24).forEach(function (m) { preload(m.url); });
+      publicMarks(id, 1).forEach(function (m) { if (!s) preload(m.url); });
+      if ($('seekPreview').style.display === 'flex' && lastRatio >= 0) showSeekPreview(lastRatio);
+    }, function () { delete picsCache[id]; });
+  }
+  function drawPicture(t) {
+    var box = $('seekThumb'), s = pics.id === P.id ? pics.sheet : null, W = box.clientWidth || 160, H = box.clientHeight || 90;
+    if (s) {
+      var i = s.interval > 0 ? Math.floor(t * 1000 / s.interval) : Math.floor(t / P.dur * s.count);
+      i = Math.max(0, Math.min(s.count - 1, i));
+      var per = s.cols * s.rows, url = s.url.replace('$M', String(Math.floor(i / per))), k = i % per;
+      preload(url);
+      box.style.backgroundImage = 'url("' + url + '")';
+      box.style.backgroundSize = (s.cols * W) + 'px ' + (s.rows * H) + 'px';
+      box.style.backgroundPosition = (-(k % s.cols) * W) + 'px ' + (-Math.floor(k / s.cols) * H) + 'px';
+      return true;
+    }
+    var marks = (pics.id === P.id ? pics.marks : []).concat(publicMarks(P.id, P.dur)), best = null;
+    marks.forEach(function (m) { if (!best || Math.abs(m.t - t) < Math.abs(best.t - t)) best = m; });
+    if (!best || !P.id) return false;
+    preload(best.url);
+    box.style.backgroundImage = 'url("' + best.url + '")'; box.style.backgroundSize = 'cover'; box.style.backgroundPosition = 'center';
+    return true;
+  }
+  var lastRatio = -1, scrub = { at: 0, timer: 0, want: 0, resume: false };
+  function trackRatio(e) {
+    var r = trk.getBoundingClientRect();
+    return Math.max(0, Math.min(1, rot() ? (e.clientY - r.top) / Math.max(1, r.height) : (e.clientX - r.left) / Math.max(1, r.width)));
+  }
+  function showSeekPreview(ratio) {
+    if (!P.dur) return;
+    lastRatio = ratio;
+    var box = $('seekPreview');
+    box.style.display = 'flex';
+    box.classList.toggle('no-thumb', !drawPicture(ratio * P.dur));
+    $('previewTime').textContent = fmt(ratio * P.dur);
+    var half = Math.min(box.offsetWidth / 2, Math.max(24, trk.clientWidth / 2));
+    box.style.left = Math.max(half, Math.min(trk.clientWidth - half, ratio * trk.clientWidth)) + 'px';
+  }
+  function hideSeekPreview() { $('seekPreview').style.display = 'none'; lastRatio = -1; }
   function scrubTo(t) {
     scrub.want = Math.max(0, Math.min(t, Math.max(0, P.dur - 1)));
     if (scrub.timer) return;
-    var wait = Math.max(0, 220 - (Date.now() - scrub.at));
     scrub.timer = setTimeout(function () {
       scrub.timer = 0;
-      if (!P.dragging) return;
-      scrub.at = Date.now(); cmd('seekTo', [scrub.want, true]);
-    }, wait);
+      if (P.dragging) { scrub.at = Date.now(); cmd('seekTo', [scrub.want, true]); }
+    }, Math.max(0, 220 - (Date.now() - scrub.at)));
   }
-  var trk = $('trk');
-  function trackRatio(e) {
-    var r = trk.getBoundingClientRect();
-    var rotated = stage.classList.contains('land') && window.innerHeight > window.innerWidth;
-    var ratio = rotated ? (e.clientY - r.top) / Math.max(1, r.height) : (e.clientX - r.left) / Math.max(1, r.width);
-    return Math.max(0, Math.min(1, ratio));
-  }
-  function showSeekPreview(ratio) {
-    var box = $('seekPreview');
-    box.style.display = 'flex';
-    $('previewTime').textContent = fmt(ratio * P.dur);
-    var half = box.offsetWidth / 2;
-    box.style.left = Math.max(half, Math.min(trk.clientWidth - half, ratio * trk.clientWidth)) + 'px';
-  }
-  function hideSeekPreview() { $('seekPreview').style.display = 'none'; }
   function moveDrag(e) { var r = trackRatio(e); P.t = r * P.dur; paint(P.t); showSeekPreview(r); scrubTo(P.t); }
   function stopDrag(t) {
     if (!P.dragging) return;
     P.dragging = false; clearTimeout(scrub.timer); scrub.timer = 0;
     trk.classList.remove('dragging'); stage.classList.remove('scrubbing'); hideSeekPreview();
     seek(t);
-    if (scrub.resume) play();
-    revealControls(!scrub.resume);
+    if (scrub.resume) { P.playing = true; cmd('playVideo'); }
+    playButton(); scheduleHide();
   }
   trk.addEventListener('pointerdown', function (e) {
-    if (!P.dur) return;
     e.preventDefault();
+    if (!P.dur) return;
     scrub.resume = P.playing; scrub.at = 0;
-    P.dragging = true; trk.classList.add('dragging'); stage.classList.add('scrubbing'); revealControls(true);
+    P.dragging = true; trk.classList.add('dragging'); stage.classList.add('scrubbing');
     try { trk.setPointerCapture(e.pointerId); } catch (x) {}
     if (P.playing) cmd('pauseVideo');
     moveDrag(e);
-  });
-  trk.addEventListener('pointermove', function (e) { if (P.dragging) moveDrag(e); });
-  trk.addEventListener('pointerup', function (e) { if (P.dragging) stopDrag(trackRatio(e) * P.dur); });
+  }, { passive: false });
+  trk.addEventListener('pointerenter', function (e) { if (e.pointerType === 'mouse') showSeekPreview(trackRatio(e)); });
+  trk.addEventListener('pointermove', function (e) { if (P.dragging) moveDrag(e); else if (e.pointerType === 'mouse') showSeekPreview(trackRatio(e)); });
+  trk.addEventListener('pointerup', function (e) { stopDrag(trackRatio(e) * P.dur); });
   trk.addEventListener('pointercancel', function () { stopDrag(P.t); });
+  trk.addEventListener('lostpointercapture', function () { stopDrag(P.t); });
+  trk.addEventListener('pointerleave', function () { if (!P.dragging) hideSeekPreview(); });
 
-  // ---- Player buttons
+  // ---- Buttons
   function fullscreen(on) {
     try {
       var d = document, root = d.documentElement;
@@ -863,24 +971,26 @@
     } catch (e) {}
     return null;
   }
-  function land(on) {
+  function land(on, silent) {
     var was = stage.classList.contains('land');
     if (typeof on !== 'boolean') on = !was;
     if (was === on) return;
     stage.classList.toggle('land', on); updateModeButtons();
     if (on) {
-      var lock = function () { try { screen.orientation.lock('landscape').catch(function () {}); } catch (e) {} };
+      var lock = function () { try { var r = screen.orientation.lock('landscape'); if (r && r.catch) r.catch(function () {}); } catch (e) {} };
       var r = fullscreen(true); if (r && r.then) r.then(lock, lock); else lock();
+      setTimeout(function () { if (rot()) hint('Turn your phone sideways'); }, 400);
     } else {
       fullscreen(false); try { screen.orientation.unlock(); } catch (e) {}
+      if (!silent) hint('Back to normal');
     }
   }
+  function setZoom(on) { P.fill = !!on; slide.className = P.fill ? 'fill' : 'fit'; updateModeButtons(); }
   function updateModeButtons() {
-    var z = $('b-zoom'), r = $('b-rotate'), rot = stage.classList.contains('land');
-    z.classList.toggle('on', settings.fill); z.setAttribute('aria-pressed', settings.fill ? 'true' : 'false');
-    z.setAttribute('aria-label', settings.fill ? 'Return to normal video size' : 'Shorts-style zoom');
-    r.classList.toggle('on', rot); r.setAttribute('aria-pressed', rot ? 'true' : 'false');
-    r.setAttribute('aria-label', rot ? 'Return to normal orientation' : 'Rotate screen to landscape');
+    var z = $('b-zoom'), r = $('b-rotate'), rotated = stage.classList.contains('land');
+    var zl = P.fill ? 'Return to normal video size' : 'Shorts-style zoom', rl = rotated ? 'Return to normal orientation' : 'Rotate screen to landscape';
+    z.classList.toggle('on', P.fill); z.setAttribute('aria-pressed', P.fill ? 'true' : 'false'); z.setAttribute('aria-label', zl); z.title = zl;
+    r.classList.toggle('on', rotated); r.setAttribute('aria-pressed', rotated ? 'true' : 'false'); r.setAttribute('aria-label', rl); r.title = rl;
   }
   function updateAutoplay() {
     var b = $('b-autoplay'), label = settings.autoplay ? 'Turn autoplay off' : 'Turn autoplay on';
@@ -900,91 +1010,78 @@
     renderList();
   }
   function renderList() {
-    var rows = $('rows'); rows.textContent = '';
-    var recs = P.tab === 'recommendations';
-    var items = recs ? (P.recFor === P.id ? P.rec : null) : P.queue;
-    if (recs && !items) {
+    var rows = $('rows'), recs = P.tab === 'recommendations', id = P.id; rows.textContent = '';
+    if (recs && !id) { rows.appendChild(el('p', 'list-message', 'Play a video first to see recommendations.')); return; }
+    if (recs && P.recFor !== id) {
       rows.appendChild(el('p', 'list-message', 'Loading recommendations for this video…'));
-      var id = P.id;
       related(id).then(function (d) { if (P.id === id) { P.rec = d.items; P.recFor = id; if (P.tab === 'recommendations') renderList(); } },
         function () { if (P.id === id && P.tab === 'recommendations') { rows.textContent = ''; rows.appendChild(el('p', 'list-message', 'Could not load recommendations right now.')); } });
       return;
     }
-    if (!items.length) { rows.appendChild(el('p', 'list-message', recs ? 'No recommendations found for this video.' : 'The list has not arrived yet.')); return; }
+    var items = recs ? P.rec : P.list;
+    if (!items.length) { rows.appendChild(el('p', 'list-message', recs ? 'No recommendations found for this video.' : 'The list has not arrived yet. Let the video play a moment, then open it again.')); return; }
     items.forEach(function (v, i) {
-      var r = el('div', 'row' + (recs ? ' rec-row' : '') + (!recs && i === P.index ? ' cur' : ''));
+      var known = titles[v.id] || {};
+      var r = el('div', 'row' + (recs ? ' rec-row' : '') + (!recs && v.id === id ? ' cur' : ''));
       r.appendChild(el('i', '', String(i + 1)));
       var im = el('img'); im.loading = 'lazy'; im.decoding = 'async'; im.alt = ''; im.src = thumb(v.id); r.appendChild(im);
-      var known = titles[v.id] || {};
       if (recs) {
         var copy = el('span', 'rec-copy');
         copy.appendChild(el('span', 'rec-title', v.title || 'Video'));
         copy.appendChild(el('small', 'rec-meta', [v.author, viewsText(v.views), v.published].filter(Boolean).join(' • ')));
         r.appendChild(copy);
-      } else r.appendChild(el('span', '', v.title || known.t || 'Video'));
+      } else r.appendChild(el('span', '', v.title || known.t || 'Video ' + (i + 1)));
       r.addEventListener('click', function () {
         closeList();
-        if (recs) { P.queue.splice(P.index + 1, 0, v); goTo(P.index + 1); }
-        else goTo(i);
+        if (recs) { openPlayer([v], { keepList: true }); return; }
+        if (P.playlist) { cmd('playVideoAt', [i]); return; }
+        flushProgress(); P.queue = P.list.slice(); P.index = i; loadVideo(P.queue[i], 0, false);
       });
       rows.appendChild(r);
     });
-    var cur = rows.querySelector('.cur'); if (cur) cur.scrollIntoView({ block: 'center' });
   }
 
   // ===========================================================================
   // Wiring
   // ===========================================================================
-  function requestClose() {
-    if (!(history.state && history.state.mtubePlayer)) { closePlayer(); return; }
-    history.back();
-    setTimeout(closePlayer, 200); // does nothing when the back step already closed it
-  }
-  $('b-back').addEventListener('click', requestClose);
-  window.addEventListener('popstate', function () { if (!stage.hidden) closePlayer(); });
-  $('b-toggle').addEventListener('click', toggle);
-  $('b-rotate').addEventListener('click', function () { land(); revealControls(); });
-  $('b-aud').addEventListener('click', function () { $('b-aud').classList.toggle('on', stage.classList.toggle('aud')); revealControls(); });
-  $('b-zoom').addEventListener('click', function () {
-    settings.fill = !settings.fill; ls('fill', settings.fill ? '1' : '0');
-    slide.className = settings.fill ? 'fill' : 'fit'; updateModeButtons(); revealControls();
+  $('ui').addEventListener('click', function (e) { if (e.target.closest('button') && !e.target.closest('#b-back')) revealControls(); });
+  $('controlsDock').addEventListener('click', function (e) {
+    if (e.target.closest('button')) revealControls();
+    else if (!e.target.closest('#trk')) tap(rot() ? e.clientY : e.clientX);
   });
-  // iPhone and iPad: switch to the phone's own full-screen player at the same second. It is
-  // the only player there with a picture-in-picture button. YouTube decides per video
-  // whether it may be used.
-  var isApplePhone = /iPhone|iPod|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
-  function setNative(on, reload) {
-    P.native = on;
-    stage.classList.toggle('native', on);
-    $('b-native').classList.toggle('on', on); $('b-native').setAttribute('aria-pressed', on ? 'true' : 'false');
-    if (reload && P.id && !P.playlist) { P.ready = false; loadIntoFrame(P.id, P.t); }
-  }
-  $('b-native').hidden = !isApplePhone;
-  $('b-native').addEventListener('click', function () { setNative(!P.native, true); revealControls(true); });
+  $('b-toggle').addEventListener('click', toggle);
+  $('b-back').addEventListener('click', closePlayer);
+  $('b-rotate').addEventListener('click', function () { land(); });
+  $('b-zoom').addEventListener('click', function () { setZoom(!P.fill); });
+  function setAudioOnly(on) { stage.classList.toggle('aud', on); $('b-aud').classList.toggle('on', on); ls('aud', on ? '1' : '0'); if (on) cmd('setPlaybackQuality', ['tiny']); }
+  $('b-aud').addEventListener('click', function () { setAudioOnly(!stage.classList.contains('aud')); });
   $('b-autoplay').addEventListener('click', function () {
     settings.autoplay = !settings.autoplay; ls('autoplay', settings.autoplay ? '1' : '0');
-    updateAutoplay(); hint(settings.autoplay ? 'Autoplay on' : 'Autoplay off'); revealControls();
+    updateAutoplay(); hint(settings.autoplay ? 'Autoplay on' : 'Autoplay off');
   });
-  $('b-list').addEventListener('click', function () { $('list').classList.add('open'); revealControls(true); setTab(P.tab); });
+  $('b-list').addEventListener('click', function () {
+    $('list').classList.add('open'); setTab('playlist');
+    var c = $('rows').querySelector('.cur'); if (c) c.scrollIntoView({ block: 'center' });
+  });
   $('lclose').addEventListener('click', function () { closeList(); scheduleHide(); });
   $('tabPlaylist').addEventListener('click', function () { setTab('playlist'); });
   $('tabRecommendations').addEventListener('click', function () { setTab('recommendations'); });
-  document.addEventListener('keydown', function (e) {
-    if (stage.hidden) return;
-    if (e.key === ' ' || e.key === 'k') { e.preventDefault(); toggle(); }
-    else if (e.key === 'ArrowRight') skip(10); else if (e.key === 'ArrowLeft') skip(-10);
-    else if (e.key === 'Escape') requestClose();
-  });
   document.addEventListener('visibilitychange', function () { if (document.hidden) flushProgress(); });
   window.addEventListener('pagehide', flushProgress);
 
   // Search box
   var input = $('searchInput');
-  input.addEventListener('input', function () { loadSuggestions(input.value); });
-  input.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); activeChip = 'search'; search(input.value); } });
-  input.addEventListener('blur', function () { setTimeout(hideSuggestions, 150); });
+  input.addEventListener('input', function () { if (!input.value.trim()) showResults(false); loadSuggestions(input.value); });
+  input.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); activeChip = 'search'; search(input.value); }
+    else if (e.key === 'Escape') hideSuggestions();
+  });
+  document.addEventListener('click', function (e) { if (!$('searchArea').contains(e.target)) hideSuggestions(); });
   $('searchBtn').addEventListener('click', function () { if (linkMode) playLink($('url').value); else { activeChip = 'search'; search(input.value); } });
-  $('url').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); playLink($('url').value); } });
+  $('url').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); playLink($('url').value); }
+    else if (e.key === 'Escape') $('err').textContent = '';
+  });
   $('urlModeToggle').addEventListener('click', function () { setLinkMode(!linkMode); (linkMode ? $('url') : input).focus(); });
   $('paste').addEventListener('click', function () {
     if (!navigator.clipboard || !navigator.clipboard.readText) { $('err').textContent = 'Clipboard unavailable. Paste the link into the box.'; return; }
@@ -998,11 +1095,13 @@
     activeChip = b.dataset.k; input.value = b.dataset.q; search(b.dataset.q);
   });
   $('resClose').addEventListener('click', function () { input.value = ''; showResults(false); });
-  $('feedRefresh').addEventListener('click', function () { buildFeed(); });
+  $('feedRefresh').addEventListener('click', function () { drawHistory(); buildFeed(true); });
   $('historyToggle').addEventListener('click', function () { historyExpanded = !historyExpanded; drawHistory(); });
   $('histClear').addEventListener('click', function () {
     if (!confirm('Clear your watch history on this device?')) return;
-    ls('hist', null); ls('feedShown', null); drawHistory(); buildFeed();
+    historyExpanded = false;
+    ls('hist', null); ls('feedShown', null);
+    drawHistory(); buildFeed(true);
   });
 
   // Privacy menu
@@ -1011,37 +1110,43 @@
     p.textContent = 'Private mode: ' + (settings.privacy ? 'On' : 'Off'); p.setAttribute('aria-pressed', settings.privacy ? 'true' : 'false');
     z.textContent = 'Personalized feed: ' + (settings.personalize ? 'On' : 'Off'); z.setAttribute('aria-pressed', settings.personalize ? 'true' : 'false');
   }
-  $('privacyMenuButton').addEventListener('click', function (e) {
-    e.stopPropagation();
-    var m = $('privacyMenu'); m.hidden = !m.hidden;
-    $('privacyMenuButton').setAttribute('aria-expanded', m.hidden ? 'false' : 'true');
-  });
-  document.addEventListener('click', function (e) {
-    var m = $('privacyMenu');
-    if (!m.hidden && !m.contains(e.target) && e.target !== $('privacyMenuButton')) { m.hidden = true; $('privacyMenuButton').setAttribute('aria-expanded', 'false'); }
-  });
+  function setPrivacyMenu(open) { $('privacyMenu').hidden = !open; $('privacyMenuButton').setAttribute('aria-expanded', open ? 'true' : 'false'); }
+  $('privacyMenuButton').addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); setPrivacyMenu($('privacyMenu').hidden); });
+  document.addEventListener('click', function (e) { if (!$('homeTools').contains(e.target)) setPrivacyMenu(false); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !$('privacyMenu').hidden) { setPrivacyMenu(false); $('privacyMenuButton').focus(); } });
   $('privacyToggle').addEventListener('click', function () {
     settings.privacy = !settings.privacy; ls('privacyMode', settings.privacy ? '1' : '0');
-    updatePrivacyButtons(); drawHistory(); buildFeed();
+    updatePrivacyButtons(); drawHistory(); buildFeed(true);
   });
   $('personalizeToggle').addEventListener('click', function () {
     settings.personalize = !settings.personalize; ls('personalize', settings.personalize ? '1' : '0');
-    updatePrivacyButtons(); buildFeed();
+    updatePrivacyButtons(); buildFeed(true);
   });
 
   // Start
   (function purgeOld() { var h = getHist(), raw = lsJson('hist', []); if (Array.isArray(raw) && raw.length !== h.length) saveHist(h); })();
-  ['bgAudio'].forEach(function (k) { ls(k, null); });
-  renderChips(); updatePrivacyButtons(); drawHistory(); buildFeed();
+  ['bgAudio', 'fill'].forEach(function (k) { ls(k, null); });
+  setZoom(false);
+  if (ls('aud') === '1') setAudioOnly(true);
+  setLinkMode(false);
+  renderChips(); updatePrivacyButtons(); drawHistory(); buildFeed(false);
+  // A link handed over in the address (?u=...) plays at once.
+  (function launch() {
+    var here = new URL(location.href), link = here.searchParams.get('u');
+    if (link === null) return;
+    here.searchParams.delete('u');
+    history.replaceState(null, '', here.pathname + here.search + here.hash);
+    $('url').value = link.slice(0, 2048); playLink(link.slice(0, 2048));
+  })();
 
   // Offline shell
   (function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
-    var swUrl='sw.js?v=86';
+    var swUrl='sw.js?v=87';
     if (window.trustedTypes && window.trustedTypes.createPolicy) {
       try {
         swUrl = window.trustedTypes.createPolicy('mtube-sw', { createScriptURL: function (value) {
-          if (value !== 'sw.js?v=86') throw new Error('Blocked service worker URL');
+          if (value !== 'sw.js?v=87') throw new Error('Blocked service worker URL');
           return value;
         } }).createScriptURL(swUrl);
       } catch (e) { return; }
