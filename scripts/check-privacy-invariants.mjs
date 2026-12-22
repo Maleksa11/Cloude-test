@@ -43,6 +43,8 @@ check(headerCsp.replace("frame-ancestors 'none'; ", "") === metaCsp, "header and
 
 // 3. The embedded player stays sandboxed.
 check(html.includes('sandbox="allow-scripts allow-same-origin allow-presentation"'), "the player iframe lost its sandbox");
+check(html.includes('allow="autoplay; encrypted-media; fullscreen; picture-in-picture"'), "the player iframe must have explicit PiP permission");
+check(headers.includes('picture-in-picture=(self "https://www.youtube.com")'), "PiP must be limited to this site and the YouTube player");
 
 // 4. Hardening response headers are present.
 for (const header of ["Cross-Origin-Opener-Policy: same-origin", "Cross-Origin-Resource-Policy: same-origin",
