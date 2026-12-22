@@ -1,6 +1,6 @@
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { handleApiRequest, resetRelayState, setOriginalTitleLookup } from "../functions/_lib/relay.js";
+import { handleApiRequest, resetRelayState, setOriginalTitleLookup, rankRelated } from "../functions/_lib/relay.js";
 import { onRequest as pagesRoute } from "../functions/api/[[path]].js";
 import worker from "../dist/_worker.js";
 
@@ -144,20 +144,36 @@ test("suggestions come from YouTube's suggest service", async () => {
   assert.ok(data.items.includes("rtx 5090"));
 });
 
-test("timeline sheets are read from the player's storyboard spec and stay on YouTube's image host", async () => {
-  const spec = "https://i.ytimg.com/sb/dQw4w9WgXcQ/storyboard3_L$L/$N.jpg?sqp=abc|48#27#100#10#10#0#default#rs$A|80#45#100#10#10#2000#M$M#rs$B|160#90#100#5#5#2000#M$M#rs$C";
-  globalThis.fetch = async () => ok({ storyboards: { playerStoryboardSpecRenderer: { spec } }, videoDetails: { lengthSeconds: "200" } });
-  const data = await (await get("/api/storyboard/dQw4w9WgXcQ")).json();
-  assert.equal(data.boards.length, 2);
-  const best = data.boards[data.boards.length - 1];
-  assert.equal(best.width, 160);
-  assert.equal(best.cols, 5);
-  assert.equal(best.interval, 2000);
-  assert.equal(best.url, "https://i.ytimg.com/sb/dQw4w9WgXcQ/storyboard3_L2/M$M.jpg?sqp=abc&sigh=rs%24C");
+test("a channel that merely appears twice is not related, and short names like CS2 count", () => {
+  const v = (n, title, author, extra = {}) => ({ id: id(n), title, author, seconds: 600, views: 1, published: "1 day ago", live: false, ...extra });
+  const math = rankRelated({ title: "حصة التأسيس الأولى جيل 2010", author: "أحمد المصري" }, [
+    v(1, "حصة التأسيس الثانية جيل 2010", "أحمد المصري"), v(2, "تمهيد وتأسيس الاقتران المتشعب 4", "أحمد المصري"),
+    v(3, "هل من العدل أن يُرهن مصير الطلاب بورقة امتحان؟| المناظرة", "عرب كاست"), v(4, "حصة التأسيس الأخيرة 2010", "أحمد المصري"),
+    v(5, "هل تحولت الواجبات المنزلية إلى ضغوط نفسية؟ | المناظرة", "عرب كاست"), v(6, "مراجعة الوحدة الأولى رياضيات 2010", "أحمد المصري"),
+    v(7, "انطلاقة رياضيات توجيهي 2010", "أحمد المصري"), v(8, "نهايات كسرية | رياضيات", "الاستاذ رامي الغبن - رياضيات"), v(9, "تحديد مجال ومدى الاقتران المتشعب من الرسم", "أحمد المصري")
+  ]).map((x) => x.id);
+  assert.ok(!math.includes(id(3)) && !math.includes(id(5)));
+  assert.ok(math.includes(id(8)), "another maths teacher stays");
+  const cs = rankRelated({ title: "CS2 Skins Are Still Pumping", author: "Wyld CS2" }, [
+    v(1, "Everyone said CS:GO was better, so I checked", "HOUNGOUNGAGNE"), v(2, "Why Donk doesn't miss (I tracked every bullet)", "HOUNGOUNGAGNE"),
+    v(3, "66 Cheap CS2 Skins I Spotted at the Major", "slyk"), v(4, "Late night monologue", "Talk Show"), v(5, "Late night interview", "Talk Show"),
+    v(6, "Best CS2 Knives To Buy", "Wyld CS2"), v(7, "CS2 Trade Up", "slyk"), v(8, "CS2 market news", "Matt"), v(9, "CS2 live", "Someone", { live: true, seconds: 0 })
+  ]).map((x) => x.id);
+  for (const keep of [1, 2, 3, 6, 7, 8]) assert.ok(cs.includes(id(keep)), "keeps " + keep);
+  for (const drop of [4, 5, 9]) assert.ok(!cs.includes(id(drop)), "drops " + drop);
+});
 
-  globalThis.fetch = async () => ok({ storyboards: { playerStoryboardSpecRenderer: { spec: "https://evil.example/sb/dQw4w9WgXcQ/x/$N.jpg|160#90#100#5#5#2000#M$M#s" } } });
-  const evil = await (await get("/api/storyboard/dQw4w9WgXcQ")).json();
-  assert.deepEqual(evil.boards, []);
+test("a list without structure keeps YouTube's own order", () => {
+  const list = ["Scatman", "A Thousand Miles", "Like A Prayer", "Eye Of The Tiger", "Get Lucky"].map((title, i) =>
+    ({ id: id(i + 1), title, author: "Artist " + "ABCDE"[i] + "xyz", seconds: 200, views: 1, published: "10 years ago", live: false }));
+  assert.deepEqual(rankRelated({ title: "Never Gonna Give You Up", author: "Rick Astley" }, list).map((v) => v.id), list.map((v) => v.id));
+});
+
+test("Spanish football titles are dropped", async () => {
+  globalThis.fetch = async () => ok({ contents: [video(id(1), "FC BARCELONA 3 - 0 REAL SOCIEDAD | RESUMEN LALIGA", "LALIGA"),
+    video(id(2), "REAL MADRID 10-2 RAYO VALLECANO | Mejores momentos", "LALIGA"), video(id(3), "HIGHLIGHTS | Real Madrid 5-0 Osasuna", "Real Madrid")] });
+  const data = await (await get("/api/search?q=real%20madrid")).json();
+  assert.deepEqual(data.items.map((v) => v.id), [id(3)]);
 });
 
 test("when YouTube fails the relay says so instead of returning an empty list", async () => {

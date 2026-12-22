@@ -4,7 +4,7 @@
   X-Frame-Options: DENY
   X-DNS-Prefetch-Control: off
   X-Permitted-Cross-Domain-Policies: none
-  Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), payment=(), display-capture=(), accelerometer=(), gyroscope=(), magnetometer=(), bluetooth=(), serial=(), hid=(), midi=(), idle-detection=(), browsing-topics=(), interest-cohort=(), publickey-credentials-get=(), xr-spatial-tracking=(), autoplay=(self "https://www.youtube.com"), fullscreen=(self "https://www.youtube.com"), picture-in-picture=()
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), payment=(), display-capture=(), accelerometer=(), gyroscope=(), magnetometer=(), bluetooth=(), serial=(), hid=(), midi=(), idle-detection=(), browsing-topics=(), interest-cohort=(), publickey-credentials-get=(), xr-spatial-tracking=(), autoplay=(self "https://www.youtube.com"), fullscreen=(self "https://www.youtube.com"), picture-in-picture=(self "https://www.youtube.com")
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   Cross-Origin-Resource-Policy: same-origin
   Cross-Origin-Opener-Policy: same-origin

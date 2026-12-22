@@ -215,7 +215,7 @@
     seeds.forEach(function (seed, s) {
       var list = lists[s]; if (!list) return;
       var age = (Date.now() - (seed.ts || Date.now())) / 36e5;
-      var w = (startWeight || 1) * Math.pow(0.5, age / 72) * (0.4 + 0.6 * (seed.l > 0 ? Math.min(1, seed.p / seed.l) : 0.6)) * (1 - 0.08 * s);
+      var w = (startWeight || 1) * Math.pow(0.5, age / 72) * (0.5 + 0.5 * (seed.l > 0 ? Math.min(1, Math.max(seed.p / seed.l, seed.p / 1200)) : 0.6)) * (1 - 0.08 * s);
       list.forEach(function (v, r) {
         if (!v || watched[v.id] || feed.shown[v.id]) return;
         hits[v.id] = (hits[v.id] || 0) + 1;
@@ -225,7 +225,7 @@
     });
     return Object.keys(best).map(function (id) {
       var x = best[id];
-      x.score *= 1 + 0.6 * (hits[id] - 1);
+      x.score *= 1 + 0.3 * (hits[id] - 1);
       if (lastTop[id]) x.score *= 0.35;
       return x;
     }).sort(function (a, b) { return b.score - a.score; }).map(function (x) {
@@ -257,11 +257,20 @@
     })).then(function (lists) { return seq === feed.seq ? lists : null; });
   }
 
-  function buildFeed() {
+  // Videos closed within a few seconds were opened by mistake; they shape the page only
+  // when there is nothing better.
+  function seedHistory() {
+    var h = feedHistory(), real = h.filter(function (e) { return e.p >= 8 || !e.l || e.n > 1; });
+    return real.length >= 2 ? real : h;
+  }
+  // quiet: keep the current page on screen until the new one is ready.
+  function buildFeed(quiet) {
+    quiet = quiet === true && feed.items.length > 0;
     var seq = ++feed.seq, box = $('feed');
     feed.items = []; feed.pool = []; feed.shown = Object.create(null); feed.seedsUsed = 0; feed.done = false; feed.loading = true;
-    feed.hist = feedHistory();
-    skeleton(box, 6); setLoading('feed', false);
+    feed.hist = seedHistory(); feed.stale = false;
+    if (!quiet) skeleton(box, 6);
+    setLoading('feed', false);
     $('feedRefresh').disabled = true;
     var personal = feed.hist.length > 0;
     $('feedTitle').textContent = personal ? 'For you' : 'Popular picks';
@@ -303,7 +312,8 @@
       if (seq !== feed.seq || items == null) return;
       feed.loading = false; $('feedRefresh').disabled = false;
       box.textContent = '';
-      if (!items.length) { message(box, 'Could not load videos right now.', buildFeed); return; }
+      if (!items.length && quiet) return;
+      if (!items.length) { message(box, 'Could not load videos right now.', function () { buildFeed(); }); return; }
       feed.pool = items;
       var page = takePage(FEED_PAGE);
       appendFeed(page);
@@ -312,7 +322,8 @@
     }, function () {
       if (seq !== feed.seq) return;
       feed.loading = false; $('feedRefresh').disabled = false;
-      message(box, 'Could not load videos right now.', buildFeed);
+      if (quiet) return; // the page on screen stays
+      message(box, 'Could not load videos right now.', function () { buildFeed(); });
     });
   }
 
@@ -426,7 +437,10 @@
     }
     setTimeout(recheck, 50);
   }
-  window.addEventListener('scroll', function () { if (!observer) recheck(); }, { passive: true });
+  window.addEventListener('scroll', function () {
+    if (!observer) recheck();
+    if (feed.stale && window.scrollY < 300 && stage.hidden && $('resultsWrap').hidden) buildFeed(true);
+  }, { passive: true });
 
   // ---------------------------------------------------------------------------
   // Links (URL mode)
@@ -489,18 +503,30 @@
     queue: [], index: 0, playlist: '', id: '', title: '',
     state: -1, playing: false, started: false, t: 0, dur: 0, clockAt: 0,
     ready: false, loadToken: 0, recorded: Object.create(null), lastSave: 0, rec: [], recFor: '',
-    boards: null, boardsFor: '', boardsPending: false, dragging: false, hideTimer: 0, tab: 'playlist'
+    dragging: false, native: false, hideTimer: 0, tab: 'playlist'
   };
 
   function cmd(func, args) {
     try { yt.contentWindow.postMessage(JSON.stringify({ event: 'command', func: func, args: args || [] }), 'https://www.youtube.com'); } catch (e) {}
   }
   function embedUrl(id, start, list) {
-    var q = 'autoplay=1&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&disablekb=1&fs=0&cc_load_policy=0&enablejsapi=1';
+    var q = P.native ? 'autoplay=1&controls=1&playsinline=0&fs=1&rel=0&iv_load_policy=3&enablejsapi=1'
+      : 'autoplay=1&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&disablekb=1&fs=0&cc_load_policy=0&enablejsapi=1';
     try { if (/^https?:/.test(location.href)) q += '&origin=' + encodeURIComponent(location.origin); } catch (e) {}
     if (start > 1) q += '&start=' + Math.floor(start);
     return list ? 'https://www.youtube.com/embed/videoseries?list=' + encodeURIComponent(list) + '&' + q
       : 'https://www.youtube.com/embed/' + id + '?' + q;
+  }
+  // A new frame per player. Pointing an existing frame at a new address adds an entry to the
+  // browser's history, and then the close button only undid that entry.
+  function newFrame(src, onload) {
+    var f = yt.cloneNode(false);
+    f.removeAttribute('src');
+    if (src) f.src = src;
+    if (onload) f.onload = onload;
+    yt.onload = null;
+    yt.parentNode.replaceChild(f, yt);
+    yt = f;
   }
   function listen(token) {
     [0, 300, 800, 1500, 2500].forEach(function (d) {
@@ -552,8 +578,7 @@
     P.loadToken++;
     var token = P.loadToken;
     P.id = firstId || ''; P.started = false;
-    yt.onload = function () { if (token === P.loadToken) listen(token); };
-    yt.src = embedUrl('', 0, list);
+    newFrame(embedUrl('', 0, list), function () { if (token === P.loadToken) listen(token); });
     setStatus('loading');
   }
   function startStage() {
@@ -578,16 +603,15 @@
   function loadIntoFrame(id, start) {
     flushProgress();
     P.id = id; P.t = start || 0; P.dur = (P.queue[P.index] && P.queue[P.index].seconds) || 0;
-    P.started = false; P.playing = false; P.boards = null; P.boardsFor = ''; P.rec = []; P.recFor = '';
+    P.started = false; P.playing = false; P.rec = []; P.recFor = '';
     paint(P.t); playButton(); setStatus('loading'); hideSeekPreview();
-    if (P.ready && yt.src.indexOf('/embed/') > 0 && !P.playlist) {
+    if (P.ready && !P.playlist) {
       cmd('loadVideoById', [{ videoId: id, startSeconds: start || 0 }]);
     } else {
       P.loadToken++;
       var token = P.loadToken;
       P.ready = false;
-      yt.onload = function () { if (token === P.loadToken) { P.ready = true; listen(token); } };
-      yt.src = embedUrl(id, start, '');
+      newFrame(embedUrl(id, start, ''), function () { if (token === P.loadToken) { P.ready = true; listen(token); } });
     }
     clearTimeout(P.startTimer);
     P.startTimer = setTimeout(function () { if (!P.started && !stage.hidden) setStatus('tap'); }, 12000);
@@ -601,13 +625,19 @@
     flushProgress();
     P.loadToken++; P.ready = false; P.id = ''; P.playing = false; P.started = false;
     clearTimeout(P.startTimer); clearTimeout(P.hideTimer);
-    yt.onload = null; yt.src = 'about:blank';
+    newFrame('');
     stage.hidden = true; $('setup').hidden = false;
-    land(false); closeList(); setStatus('');
+    land(false); closeList(); setStatus(''); setNative(false, false);
+    stage.classList.remove('scrubbing');
     drawHistory();
     // "For you" counts the video you just watched right away.
-    if (feedNeedsRebuild) { feedNeedsRebuild = false; buildFeed(); }
+    // Near the top it changes at once; further down your place is kept and the page
+    // refreshes when you come back up.
     window.scrollTo(0, P.scrollY || 0);
+    if (feedNeedsRebuild) {
+      feedNeedsRebuild = false;
+      if ((P.scrollY || 0) < 1400 || !$('resultsWrap').hidden) buildFeed(true); else feed.stale = true;
+    }
   }
   var feedNeedsRebuild = false;
 
@@ -681,7 +711,7 @@
     if (info.videoData && validId(info.videoData.video_id) && info.videoData.video_id !== P.id) {
       // The player moved to another video by itself (playlist).
       flushProgress();
-      P.id = info.videoData.video_id; P.started = false; P.t = 0; P.dur = 0; P.boards = null; P.rec = []; P.recFor = '';
+      P.id = info.videoData.video_id; P.started = false; P.t = 0; P.dur = 0; P.rec = []; P.recFor = '';
     }
     if (info.videoData && info.videoData.title) P.title = info.videoData.title;
     if (P.playlist && Array.isArray(info.playlist) && info.playlist.length) {
@@ -695,6 +725,7 @@
     }
     if (state === null || state === undefined) return;
     P.state = state;
+    if (P.dragging) return; // the drag paused it and will resume it
     if (state === 1) {
       setStatus(''); P.playing = true;
       if (!P.started) {
@@ -706,7 +737,6 @@
           feedNeedsRebuild = true;
         }
         cmd('unloadModule', ['captions']);
-        loadBoards();
       }
       scheduleHide();
     } else if (state === 2) {
@@ -734,7 +764,7 @@
   function scheduleHide() {
     clearTimeout(P.hideTimer);
     P.hideTimer = setTimeout(function () {
-      if (P.playing && !P.dragging && !$('list').classList.contains('open')) stage.classList.add('controls-hidden');
+      if (P.playing && !P.dragging && !P.native && !$('list').classList.contains('open')) stage.classList.add('controls-hidden');
     }, 3000);
   }
 
@@ -767,26 +797,18 @@
     });
   })();
 
-  // ---- Seek bar with timeline pictures
-  function loadBoards() {
-    var id = P.id;
-    if (!id || P.boardsFor === id || P.boardsPending) return;
-    P.boardsPending = true;
-    api('/api/storyboard/' + id, 10000).then(function (d) {
-      P.boardsPending = false;
-      if (P.id !== id) return;
-      P.boardsFor = id;
-      var b = (d.boards || []).slice().sort(function (x, y) { return y.width - x.width; })[0];
-      P.boards = b || null;
-      if (b) { var im = new Image(); im.src = b.url.replace('$M', '0'); }
-    }, function () { P.boardsPending = false; });
-  }
-  function frameAt(t) {
-    var b = P.boards; if (!b || !P.dur) return null;
-    var idx = b.interval > 0 ? Math.floor(t * 1000 / b.interval) : Math.floor(t / P.dur * b.count);
-    idx = Math.max(0, Math.min(b.count - 1, idx));
-    var per = b.cols * b.rows, sheet = Math.floor(idx / per), within = idx % per;
-    return { url: b.url.replace('$M', String(sheet)), x: within % b.cols, y: Math.floor(within / b.cols), cols: b.cols, rows: b.rows };
+  // ---- Seek bar. While you drag, the paused video itself jumps to that second, so you
+  // see the real picture, on every video and without asking any server for previews.
+  var scrub = { at: 0, timer: 0, want: 0, resume: false };
+  function scrubTo(t) {
+    scrub.want = Math.max(0, Math.min(t, Math.max(0, P.dur - 1)));
+    if (scrub.timer) return;
+    var wait = Math.max(0, 220 - (Date.now() - scrub.at));
+    scrub.timer = setTimeout(function () {
+      scrub.timer = 0;
+      if (!P.dragging) return;
+      scrub.at = Date.now(); cmd('seekTo', [scrub.want, true]);
+    }, wait);
   }
   var trk = $('trk');
   function trackRatio(e) {
@@ -796,41 +818,34 @@
     return Math.max(0, Math.min(1, ratio));
   }
   function showSeekPreview(ratio) {
-    var box = $('seekPreview'), pic = $('seekThumb'), t = ratio * P.dur, f = frameAt(t);
-    box.classList.toggle('no-thumb', !f);
+    var box = $('seekPreview');
     box.style.display = 'flex';
-    if (f) {
-      var w = pic.clientWidth || 160, h = pic.clientHeight || 90;
-      pic.style.backgroundImage = 'url("' + f.url + '")';
-      pic.style.backgroundSize = (f.cols * w) + 'px ' + (f.rows * h) + 'px';
-      pic.style.backgroundPosition = (-f.x * w) + 'px ' + (-f.y * h) + 'px';
-      var nextSheet = frameAt(Math.min(P.dur, t + 60));
-      if (nextSheet && nextSheet.url !== f.url) { var im = new Image(); im.src = nextSheet.url; }
-    }
-    $('previewTime').textContent = fmt(t);
-    var half = box.offsetWidth / 2, left = Math.max(half, Math.min(trk.clientWidth - half, ratio * trk.clientWidth));
-    box.style.left = left + 'px';
+    $('previewTime').textContent = fmt(ratio * P.dur);
+    var half = box.offsetWidth / 2;
+    box.style.left = Math.max(half, Math.min(trk.clientWidth - half, ratio * trk.clientWidth)) + 'px';
   }
   function hideSeekPreview() { $('seekPreview').style.display = 'none'; }
+  function moveDrag(e) { var r = trackRatio(e); P.t = r * P.dur; paint(P.t); showSeekPreview(r); scrubTo(P.t); }
+  function stopDrag(t) {
+    if (!P.dragging) return;
+    P.dragging = false; clearTimeout(scrub.timer); scrub.timer = 0;
+    trk.classList.remove('dragging'); stage.classList.remove('scrubbing'); hideSeekPreview();
+    seek(t);
+    if (scrub.resume) play();
+    revealControls(!scrub.resume);
+  }
   trk.addEventListener('pointerdown', function (e) {
     if (!P.dur) return;
     e.preventDefault();
-    P.dragging = true; trk.classList.add('dragging'); revealControls(true);
+    scrub.resume = P.playing; scrub.at = 0;
+    P.dragging = true; trk.classList.add('dragging'); stage.classList.add('scrubbing'); revealControls(true);
     try { trk.setPointerCapture(e.pointerId); } catch (x) {}
-    loadBoards();
-    var r = trackRatio(e); paint(r * P.dur); showSeekPreview(r);
+    if (P.playing) cmd('pauseVideo');
+    moveDrag(e);
   });
-  trk.addEventListener('pointermove', function (e) {
-    if (!P.dragging) return;
-    var r = trackRatio(e); paint(r * P.dur); showSeekPreview(r);
-  });
-  function endDrag(e) {
-    if (!P.dragging) return;
-    P.dragging = false; trk.classList.remove('dragging'); hideSeekPreview();
-    seek(trackRatio(e) * P.dur); scheduleHide();
-  }
-  trk.addEventListener('pointerup', endDrag);
-  trk.addEventListener('pointercancel', function () { P.dragging = false; trk.classList.remove('dragging'); hideSeekPreview(); });
+  trk.addEventListener('pointermove', function (e) { if (P.dragging) moveDrag(e); });
+  trk.addEventListener('pointerup', function (e) { if (P.dragging) stopDrag(trackRatio(e) * P.dur); });
+  trk.addEventListener('pointercancel', function () { stopDrag(P.t); });
 
   // ---- Player buttons
   function fullscreen(on) {
@@ -862,6 +877,7 @@
   }
   function updateAutoplay() {
     var b = $('b-autoplay'), label = settings.autoplay ? 'Turn autoplay off' : 'Turn autoplay on';
+    b.classList.toggle('on', settings.autoplay);
     b.setAttribute('aria-pressed', settings.autoplay ? 'true' : 'false');
     b.setAttribute('aria-label', label); b.title = label;
   }
@@ -912,15 +928,32 @@
   // ===========================================================================
   // Wiring
   // ===========================================================================
-  $('b-back').addEventListener('click', function () { if (history.state && history.state.mtubePlayer) history.back(); else closePlayer(); });
+  function requestClose() {
+    if (!(history.state && history.state.mtubePlayer)) { closePlayer(); return; }
+    history.back();
+    setTimeout(closePlayer, 200); // does nothing when the back step already closed it
+  }
+  $('b-back').addEventListener('click', requestClose);
   window.addEventListener('popstate', function () { if (!stage.hidden) closePlayer(); });
   $('b-toggle').addEventListener('click', toggle);
   $('b-rotate').addEventListener('click', function () { land(); revealControls(); });
-  $('b-aud').addEventListener('click', function () { stage.classList.toggle('aud'); revealControls(); });
+  $('b-aud').addEventListener('click', function () { $('b-aud').classList.toggle('on', stage.classList.toggle('aud')); revealControls(); });
   $('b-zoom').addEventListener('click', function () {
     settings.fill = !settings.fill; ls('fill', settings.fill ? '1' : '0');
     slide.className = settings.fill ? 'fill' : 'fit'; updateModeButtons(); revealControls();
   });
+  // iPhone and iPad: switch to the phone's own full-screen player at the same second. It is
+  // the only player there with a picture-in-picture button. YouTube decides per video
+  // whether it may be used.
+  var isApplePhone = /iPhone|iPod|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  function setNative(on, reload) {
+    P.native = on;
+    stage.classList.toggle('native', on);
+    $('b-native').classList.toggle('on', on); $('b-native').setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (reload && P.id && !P.playlist) { P.ready = false; loadIntoFrame(P.id, P.t); }
+  }
+  $('b-native').hidden = !isApplePhone;
+  $('b-native').addEventListener('click', function () { setNative(!P.native, true); revealControls(true); });
   $('b-autoplay').addEventListener('click', function () {
     settings.autoplay = !settings.autoplay; ls('autoplay', settings.autoplay ? '1' : '0');
     updateAutoplay(); hint(settings.autoplay ? 'Autoplay on' : 'Autoplay off'); revealControls();
@@ -933,7 +966,7 @@
     if (stage.hidden) return;
     if (e.key === ' ' || e.key === 'k') { e.preventDefault(); toggle(); }
     else if (e.key === 'ArrowRight') skip(10); else if (e.key === 'ArrowLeft') skip(-10);
-    else if (e.key === 'Escape') closePlayer();
+    else if (e.key === 'Escape') requestClose();
   });
   document.addEventListener('visibilitychange', function () { if (document.hidden) flushProgress(); });
   window.addEventListener('pagehide', flushProgress);
@@ -958,7 +991,7 @@
     activeChip = b.dataset.k; input.value = b.dataset.q; search(b.dataset.q);
   });
   $('resClose').addEventListener('click', function () { input.value = ''; showResults(false); });
-  $('feedRefresh').addEventListener('click', buildFeed);
+  $('feedRefresh').addEventListener('click', function () { buildFeed(); });
   $('historyToggle').addEventListener('click', function () { historyExpanded = !historyExpanded; drawHistory(); });
   $('histClear').addEventListener('click', function () {
     if (!confirm('Clear your watch history on this device?')) return;
@@ -997,11 +1030,11 @@
   // Offline shell
   (function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
-    var swUrl='sw.js?v=83';
+    var swUrl='sw.js?v=84';
     if (window.trustedTypes && window.trustedTypes.createPolicy) {
       try {
         swUrl = window.trustedTypes.createPolicy('mtube-sw', { createScriptURL: function (value) {
-          if (value !== 'sw.js?v=83') throw new Error('Blocked service worker URL');
+          if (value !== 'sw.js?v=84') throw new Error('Blocked service worker URL');
           return value;
         } }).createScriptURL(swUrl);
       } catch (e) { return; }

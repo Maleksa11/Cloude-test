@@ -1,11 +1,10 @@
 // MTube relay: the only server code of the site. It runs as a Cloudflare Worker on the
-// same origin as the app and answers four questions for the browser, using YouTube's
-// own web API: search, "up next" (related videos), search suggestions and the timeline
-// preview sheets of a video. No visitor IP, cookie or header is ever forwarded.
+// same origin as the app and answers three questions for the browser, using YouTube's
+// own web API: search, "up next" (related videos) and search suggestions. No visitor IP, cookie or header is ever forwarded.
 
 const SITE_HOST = "cloude-test.pages.dev";
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
-const RELAY_VERSION = "mtube-relay-2";
+const RELAY_VERSION = "mtube-relay-3";
 const YT_ORIGIN = "https://www.youtube.com";
 const WEB_CLIENT = { clientName: "WEB", clientVersion: "2.20251210.01.00" };
 const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -39,7 +38,9 @@ async function timed(url, init, ms) {
 async function cached(request, seconds, produce) {
   let cache = null;
   try { cache = typeof caches !== "undefined" ? caches.default : null; } catch {}
-  const key = new Request(new URL(request.url).toString(), { method: "GET" });
+  const keyUrl = new URL(request.url);
+  keyUrl.searchParams.set("_v", RELAY_VERSION); // a new release never serves an old answer
+  const key = new Request(keyUrl.toString(), { method: "GET" });
   if (cache) {
     try { const hit = await cache.match(key); if (hit) return hit; } catch {}
   }
@@ -128,7 +129,7 @@ function fromLockup(r) {
     title: ytText(meta.title).slice(0, 300),
     author: String((parts[0] && parts[0][0]) || "").slice(0, 120),
     seconds: parseClock(clock),
-    views: parseCount(rest.find((t) => /view/i.test(t)) || ""),
+    views: parseCount(rest.find((t) => /view/i.test(t)) || rest.find((t) => /^[\d.,]+\s*[KMB]?$/i.test(String(t).trim())) || ""),
     published: String(rest.find((t) => /ago|streamed|premiered/i.test(t)) || "").slice(0, 60),
     live: !clock && rest.some((t) => /watching/i.test(t))
   };
@@ -212,7 +213,7 @@ const ENGLISH_WORDS = new Set(
   "the a an and or of to in on at for with from by is are was were be been it its this that these those i you he she we they my your our their what why how when where who which not no yes can will would should could do does did have has had get got make made best top new full official review reviews unboxing vs versus gaming game games benchmark benchmarks test tested tests guide tutorial explained explain easy fast first look hands vlog live trailer episode part season music song songs video videos news today more about all one two three into out up down over under after before than then just only very most worth buy price update news release upgrade build setup install learn how-to your my me day days year years real world time life level model long range later every everyone any switching built ultimate truth thoughts honest after before between during while still ever never always really actually into onto through again against under above below across around near far home tour casa quran surah sura al recitation tafsir prime pro max plus mini ultra edition founders card cards graphics gpu cpu pc phone phones laptop camera battery windows linux mac apple android iphone nvidia amd intel highlights goals goal match vs real madrid barcelona premier league tesla video official trailer remastered feat ft lyrics audio cover reaction reacting funniest fails challenge vlog podcast interview speech address commencement stanford walkthrough boss shadow erdtree minecraft block random cooking chef pasta eggs scrambled perfect makes gordon ramsay messi ronaldo goat survive hours cave dies sun happens thing things nothing something everything anything".split(" ")
 );
 const NON_ENGLISH_STRONG_WORDS = new Set(
-  "lundi mardi mercredi jeudi vendredi samedi dimanche janvier février fevrier avril juin juillet août aout septembre octobre novembre décembre decembre chapelet astuces améliorer ameliorer très tres après apres depuis voici lunes martes miércoles miercoles jueves viernes sábado sabado enero febrero marzo abril mayo junio agosto septiembre octubre noviembre diciembre montag dienstag mittwoch donnerstag freitag samstag sonntag januar februar märz maerz oktober dezember lunedì lunedi martedì martedi mercoledì mercoledi giovedì giovedi venerdì venerdi gennaio febbraio aprile maggio giugno luglio settembre ottobre dicembre segunda terça terca quarta quinta sexta janeiro fevereiro março marco junho julho setembro outubro novembro dezembro und nicht fußball fußballer straße deutsch deutsche deutschen deutschland deutschlands herzlich willkommen guten gute nacht ärzte arzte tagesschau nachrichten bundesliga schlager wunderschön wunderschoen französ français française aujourd español española música canción canciones gracias italiano italiana perché canzone português brasileiro brasileira não você vocês türkçe şarkı değil için polski polska się nederlands nederland svenska varför dansk norsk suomi".split(" ")
+  "resumen resúmenes mejores momentos goles partido jornada campeones temporada entrevista capitulo capítulo melhores gols jogo rodada riassunto partita puntata zusammenfassung spieltag folge résumé buts lundi mardi mercredi jeudi vendredi samedi dimanche janvier février fevrier avril juin juillet août aout septembre octobre novembre décembre decembre chapelet astuces améliorer ameliorer très tres après apres depuis voici lunes martes miércoles miercoles jueves viernes sábado sabado enero febrero marzo abril mayo junio agosto septiembre octubre noviembre diciembre montag dienstag mittwoch donnerstag freitag samstag sonntag januar februar märz maerz oktober dezember lunedì lunedi martedì martedi mercoledì mercoledi giovedì giovedi venerdì venerdi gennaio febbraio aprile maggio giugno luglio settembre ottobre dicembre segunda terça terca quarta quinta sexta janeiro fevereiro março marco junho julho setembro outubro novembro dezembro und nicht fußball fußballer straße deutsch deutsche deutschen deutschland deutschlands herzlich willkommen guten gute nacht ärzte arzte tagesschau nachrichten bundesliga schlager wunderschön wunderschoen französ français française aujourd español española música canción canciones gracias italiano italiana perché canzone português brasileiro brasileira não você vocês türkçe şarkı değil için polski polska się nederlands nederland svenska varför dansk norsk suomi".split(" ")
 );
 function isPreferredSearchText(value, language) {
   const text = String(value || "").normalize("NFKC").trim();
@@ -327,49 +328,83 @@ function byLanguage(videos, language) {
 
 // ---------------------------------------------------------------------------
 // Relevance of an up-next list. For a signed-out visitor YouTube mixes in videos it
-// shows everyone (live streams, streams from the last hours, unrelated channels). Each
-// item is scored by how it relates to the video: same creator, a creator the list keeps
-// returning to, or words shared with the video and with the rest of the list.
+// shows everyone (talk shows, streams from the last hours, whatever is popular). A video
+// stays only when something ties it to the one that was watched: its creator, words of
+// its title, or words the clearly related videos have in common. A channel that merely
+// appears twice in the list is not a tie by itself.
 // ---------------------------------------------------------------------------
-const TITLE_STOP = new Set("this that with from what when have will your they them their there about into just like more most very than then were been only over some time make made does done gets know want need these those really ever never after before first last part full video videos official live stream episode".split(" "));
-function titleWords(title) {
-  return (String(title || "").toLowerCase().normalize("NFKC").match(/[\p{L}\p{N}]{4,}/gu) || [])
-    .map((w) => w.replace(/ies$/, "y").replace(/(?<=[a-z]{3})s$/, ""))
-    .filter((w) => !TITLE_STOP.has(w));
+const TITLE_STOP = new Set(("this that with from what when have will your they them their there about into just like more most very than then were been only over some time make made does done gets know want need these those really ever never after before first last part full video videos official live stream episode " +
+  "the and for you are was not but all can had her his him has how its may new now old one our out own say she too two use way who why yes yet did get got let put see try top vs ep hd uhd fps ft feat day off per via big bad ago any ask " +
+  "every still here even back again than much many also ever going comment comments part1 part2 " +
+  "هذا هذه ذلك التي الذي على الى إلى عن من في مع كل بعد قبل كيف ليش شو ما لا هل أو او ثم كان كانت هو هي انا أنا انت يا قد لم لن فيديو حلقة الحلقة جزء الجزء كامل كاملة شرح حصة الحصة درس الدرس جيل وحدة الوحدة أول اول ثاني الأول الاول الأولى الاولى الثاني الثانية الثالث الثالثة").split(/\s+/));
+// Words too common to tie two videos together on their own.
+const WEAK_WORDS = new Set("game gaming gamer play played playing player real best worst year life world money home house people crazy insane review highlight مباراة لعبة مراجعة".split(" "));
+
+function titleTokens(title) {
+  const out = new Set();
+  for (const raw of String(title || "").normalize("NFKC").match(/[\p{L}\p{N}]+/gu) || []) {
+    let w = raw.toLowerCase();
+    if (TITLE_STOP.has(w)) continue;
+    if (/\p{Script=Arabic}/u.test(w)) {
+      w = w.replace(/[\u064B-\u0652\u0640]/g, "").replace(/[أإآ]/g, "ا").replace(/ة$/, "ه").replace(/^(?:وال|بال|لل|ال)(?=.{3,})/, "");
+      if (w.length >= 3 && !TITLE_STOP.has(w)) out.add(w);
+      continue;
+    }
+    if (/^\d+$/.test(w)) { if (w.length >= 3 && !/^(?:19|20)\d\d$/.test(w)) out.add(w); continue; }
+    const short = w.length < 4;
+    if (short && !(w.length >= 2 && (raw === raw.toUpperCase()))) continue; // CS, RTX, GTA, PC ... but not "can"
+    w = w.replace(/^([a-z]{2,})\d{1,2}$/, "$1"); // CS2 and CS, GTA6 and GTA
+    if (w.length >= 4) w = w.replace(/ies$/, "y").replace(/(?<=[a-z]{3})s$/, "");
+    if (!TITLE_STOP.has(w)) out.add(w);
+  }
+  return out;
 }
+const channelKey = (name) => String(name || "").toLowerCase().normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, "");
 const FRESH_STREAM = /^streamed\s+\d+\s*(?:s|m|min|h|d|second|minute|hour|day)/i;
 
-function rankRelated(seed, list) {
-  const seedAuthor = String(seed.author || "").toLowerCase();
-  const authorCount = new Map();
-  for (const v of list) { const a = v.author.toLowerCase(); authorCount.set(a, (authorCount.get(a) || 0) + 1); }
-  const wordCount = new Map();
-  for (const v of list) {
-    const a = v.author.toLowerCase();
-    if (a !== seedAuthor && (authorCount.get(a) || 0) < 2) continue;
-    for (const w of new Set(titleWords(v.title))) wordCount.set(w, (wordCount.get(w) || 0) + 1);
-  }
-  const topic = new Set([...titleWords(seed.title), ...[...wordCount].filter(([, n]) => n >= 2).map(([w]) => w)]);
-  const scored = list.map((v, index) => {
-    const a = v.author.toLowerCase();
-    let score = 0;
-    if (seedAuthor && a === seedAuthor) score += 3;
-    else if ((authorCount.get(a) || 0) >= 2) score += 2;
+export function rankRelated(seed, list) {
+  const seedKey = channelKey(seed.author);
+  const seedWords = titleTokens(seed.title);
+  for (const w of titleTokens(seed.author)) seedWords.add(w);
+  const rows = list.map((v, index) => {
+    const key = channelKey(v.author), words = titleTokens(v.title);
+    for (const w of titleTokens(v.author)) words.add(w);
+    // "CaseOh", "MoreCaseOh", or a clip channel naming CaseOh in the title.
+    const sameCreator = seedKey.length >= 3 && (key === seedKey ||
+      (seedKey.length >= 4 && (key.includes(seedKey) || (key.length >= 4 && seedKey.includes(key)) || channelKey(v.title).includes(seedKey))));
     let shared = 0;
-    for (const w of new Set(titleWords(v.title))) if (topic.has(w)) shared++;
-    score += Math.min(2, shared);
-    const fresh = FRESH_STREAM.test(v.published);
-    if (v.live || !(v.seconds > 0)) score -= 3;
-    if (fresh) score -= 2;
-    return { v, index, score, fresh };
+    for (const w of words) if (seedWords.has(w)) shared += WEAK_WORDS.has(w) ? 0.5 : 1.5;
+    return { v, index, key, words, sameCreator, score: (sameCreator ? 3 : 0) + Math.min(3, shared) };
   });
-  const kept = scored.filter((x) => x.score > 0).sort((x, y) => (y.score - x.score) || (x.index - y.index));
-  // A list with no clear cluster (music, mixed topics): YouTube's own order is the best
-  // signal there, so it follows the clear matches, without live or fresh streams.
+  // What the clearly related videos have in common, beyond the watched title itself.
+  const common = new Map();
+  for (const x of rows) if (x.score >= 1.5) for (const w of x.words) if (!seedWords.has(w)) common.set(w, (common.get(w) || 0) + 1);
+  const count = new Map();
+  for (const x of rows) count.set(x.key, (count.get(x.key) || 0) + 1);
+  for (const x of rows) {
+    let extra = 0;
+    for (const w of x.words) if ((common.get(w) || 0) >= 2) extra += WEAK_WORDS.has(w) ? 0.25 : 1;
+    x.score += Math.min(1.5, extra);
+  }
+  // Other videos of a channel that already proved related.
+  const linked = new Set(rows.filter((x) => x.score >= 1.5).map((x) => x.key));
+  for (const x of rows) {
+    if (x.score < 1.5 && linked.has(x.key)) x.score += 1;
+    else if (x.score < 1 && count.get(x.key) >= 2) x.score += 0.25;
+    x.fresh = FRESH_STREAM.test(x.v.published);
+    x.playable = !x.v.live && x.v.seconds > 0;
+    if (!x.playable) x.score -= 4;
+    if (x.fresh && !x.sameCreator) x.score -= 2;
+  }
+  const order = (a, b) => (b.score - a.score) || (a.index - b.index);
+  const kept = rows.filter((x) => x.score >= 1).sort(order);
+  // Few clear ties: first the nearly related ones, then, for lists without any structure
+  // (music, one-off topics), YouTube's own order.
+  if (kept.length < 6) kept.push(...rows.filter((x) => x.score > 0 && x.score < 1).sort(order).slice(0, 6 - kept.length));
   if (kept.length < 4) {
-    for (const x of scored) {
-      if (kept.length >= 15) break;
-      if (x.score === 0 && !x.fresh && x.v.seconds > 0 && !x.v.live) kept.push(x);
+    for (const x of rows) {
+      if (kept.length >= 12) break;
+      if (x.score === 0 && x.playable && !x.fresh) kept.push(x);
     }
   }
   return kept.map((x) => x.v);
@@ -417,83 +452,6 @@ async function suggest(query) {
   return { items: items.filter((s) => searchLanguageRank(s, languageOf(query)) >= 0 || s.toLowerCase().startsWith(query.toLowerCase())) };
 }
 
-// Timeline preview sheets ("storyboards"). The spec looks like
-// "https://i.ytimg.com/sb/ID/storyboard3_L$L/$N.jpg?sqp=...|48#27#100#10#10#0#default#rs$...|..."
-function parseStoryboardSpec(spec, id) {
-  const parts = String(spec || "").split("|");
-  let base;
-  try { base = new URL(parts[0]); } catch { return []; }
-  if (base.protocol !== "https:" || !/^i\d?\.ytimg\.com$/.test(base.hostname) || !base.pathname.startsWith("/sb/" + id + "/")) return [];
-  const boards = [];
-  parts.slice(1).forEach((level, index) => {
-    const f = level.split("#");
-    if (f.length < 8) return;
-    const [w, h, count, cols, rows, interval, name, sigh] = f;
-    if (!/^M\$M$|^\$M$|^default$/.test(name) && !/^[A-Za-z0-9_$]+$/.test(name)) return;
-    if (!(+w > 0 && +h > 0 && +count > 0 && +cols > 0 && +rows > 0)) return;
-    const url = base.href.replace("$L", String(index)).replace("$N", name) + (sigh ? "&sigh=" + encodeURIComponent(sigh) : "");
-    if (!url.includes("$M")) return;
-    boards.push({ url, width: +w, height: +h, count: +count, cols: +cols, rows: +rows, interval: +interval || 0 });
-  });
-  return boards.filter((b) => b.width >= 60).slice(-2);
-}
-function extractPlayerResponse(html) {
-  const m = /ytInitialPlayerResponse\s*=\s*\{/.exec(html);
-  if (!m) return null;
-  let i = m.index + m[0].length - 1, depth = 0, inString = false, escaped = false;
-  for (let j = i; j < html.length; j++) {
-    const c = html[j];
-    if (inString) { if (escaped) escaped = false; else if (c === "\\") escaped = true; else if (c === '"') inString = false; continue; }
-    if (c === '"') inString = true;
-    else if (c === "{") depth++;
-    else if (c === "}" && --depth === 0) { try { return JSON.parse(html.slice(i, j + 1)); } catch { return null; } }
-  }
-  return null;
-}
-async function storyboard(id) {
-  const clients = [
-    { ...WEB_CLIENT },
-    { clientName: "WEB_EMBEDDED_PLAYER", clientVersion: "1.20251210.01.00", thirdParty: { embedUrl: "https://www.google.com/" } },
-    { clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", clientVersion: "2.0", thirdParty: { embedUrl: "https://www.google.com/" } },
-    { clientName: "MWEB", clientVersion: "2.20251210.01.00" },
-    { clientName: "ANDROID_VR", clientVersion: "1.62.27", deviceMake: "Oculus", deviceModel: "Quest 3", androidSdkVersion: 32, osName: "Android", osVersion: "12L" }
-  ];
-  const tried = [];
-  const fromPlayer = (data) => {
-    const spec = data && data.storyboards && data.storyboards.playerStoryboardSpecRenderer && data.storyboards.playerStoryboardSpecRenderer.spec;
-    const boards = parseStoryboardSpec(spec, id);
-    return boards.length ? { boards, seconds: Number(data.videoDetails && data.videoDetails.lengthSeconds) || 0 } : null;
-  };
-  const attempts = clients.map((client) => (async () => {
-    const { thirdParty, ...rest } = client;
-    const response = await timed(YT_ORIGIN + "/youtubei/v1/player?prettyPrint=false", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "User-Agent": BROWSER_UA, "Origin": YT_ORIGIN },
-      body: JSON.stringify({ context: { client: { ...rest, hl: "en", gl: "US" }, ...(thirdParty ? { thirdParty } : {}) }, videoId: id, contentCheckOk: true, racyCheckOk: true }),
-      redirect: "manual"
-    }, 5000);
-    if (!response.ok) throw new Error(client.clientName + ":http-" + response.status);
-    const data = await response.json();
-    const got = fromPlayer(data);
-    if (!got) throw new Error(client.clientName + ":" + String((data.playabilityStatus && data.playabilityStatus.status) || "none").slice(0, 20));
-    return got;
-  })());
-  attempts.push((async () => {
-    const response = await timed(YT_ORIGIN + "/watch?v=" + id + "&hl=en&bpctr=9999999999&has_verified=1", {
-      headers: { "User-Agent": BROWSER_UA, "Accept": "text/html", "Accept-Language": "en-US,en;q=0.9", "Cookie": "CONSENT=YES+1; SOCS=CAI" }, redirect: "manual"
-    }, 6000);
-    if (!response.ok) throw new Error("watch:http-" + response.status);
-    const got = fromPlayer(extractPlayerResponse(await response.text()));
-    if (!got) throw new Error("watch:none");
-    return got;
-  })());
-  try {
-    return await Promise.any(attempts.map((p) => p.catch((e) => { tried.push(String(e && e.message || e).slice(0, 40)); throw e; })));
-  } catch {
-    return { boards: [], seconds: 0, tried };
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Request gate: only this site may call the relay, with a per-visitor rate limit.
 // ---------------------------------------------------------------------------
@@ -531,7 +489,7 @@ export async function handleApiRequest(request, env = {}) {
   const route = url.pathname.replace(/^\/api\//, "");
   const params = [...url.searchParams.keys()];
   const only = (...keys) => params.every((k) => keys.includes(k)) && new Set(params).size === params.length;
-  const cost = route === "search" ? 3 : route.startsWith("related/") ? 3 : route.startsWith("storyboard/") ? 2 : 1;
+  const cost = route === "search" ? 3 : route.startsWith("related/") ? 3 : 1;
   if (rateLimited(request, cost)) return fail("Too many requests. Please slow down.", 429);
 
   try {
@@ -557,13 +515,6 @@ export async function handleApiRequest(request, env = {}) {
       return await cached(request, 86400, async () => json(await suggest(q), 200, 86400));
     }
 
-    const sb = /^storyboard\/([A-Za-z0-9_-]{11})$/.exec(route);
-    if (sb && !params.length) {
-      return await cached(request, 21600, async () => {
-        const data = await storyboard(sb[1]);
-        return data.boards.length ? json(data, 200, 21600) : json(data, 200, 0);
-      });
-    }
   } catch (error) {
     return fail("YouTube did not answer. Try again.", 502);
   }
