@@ -4,7 +4,7 @@
 
 const SITE_HOST = "cloude-test.pages.dev";
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
-const RELAY_VERSION = "mtube-relay-7";
+const RELAY_VERSION = "mtube-relay-8";
 const YT_ORIGIN = "https://www.youtube.com";
 const WEB_CLIENT = { clientName: "WEB", clientVersion: "2.20251210.01.00" };
 const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -45,7 +45,7 @@ async function cached(request, seconds, produce) {
     try { const hit = await cache.match(key); if (hit) return hit; } catch {}
   }
   const response = await produce();
-  if (cache && response.status === 200) {
+  if (cache && response.status === 200 && response.headers.get("Cache-Control") !== "no-store") {
     try { await cache.put(key, response.clone()); } catch {}
   }
   return response;
@@ -574,7 +574,12 @@ export async function handleApiRequest(request, env = {}) {
     }
 
     const fr = /^frames\/([A-Za-z0-9_-]{11})$/.exec(route);
-    if (fr && !params.length) return await cached(request, 21600, async () => json(await frames(fr[1]), 200, 21600));
+    // YouTube refuses the pictures of a video at one moment and gives them at another, so
+    // only a real answer is remembered.
+    if (fr && !params.length) return await cached(request, 86400, async () => {
+      const data = await frames(fr[1]);
+      return json(data, 200, data.sheets.length ? 86400 : 0);
+    });
 
     if (route === "suggest" && only("q")) {
       const q = (url.searchParams.get("q") || "").trim();

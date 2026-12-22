@@ -918,6 +918,7 @@
     pics = { id: id, sheet: null };
     picsCache[id] = picsCache[id] || api('/api/frames/' + id, 10000);
     picsCache[id].then(function (d) {
+      if (!d.sheets || !d.sheets.length) delete picsCache[id]; // asked again next time
       if (P.id !== id) return;
       var s = (d.sheets || []).slice().sort(function (a, b) { return a.width - b.width; })[0];
       if (!s) return;
