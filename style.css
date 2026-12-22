@@ -690,39 +690,3 @@ body{overscroll-behavior-x:none;touch-action:pan-y}
 .history-card{box-sizing:border-box}
 /* While dragging the timeline the picture stays clear. */
 #stage.scrubbing #b-toggle,#stage.scrubbing #hint,#stage.scrubbing .player-status{opacity:0;transition:none}
-
-
-/* Floating MTube player window (Document Picture-in-Picture). */
-body.mtube-pip-document{
-  display:flex!important;flex-direction:column!important;width:100%;height:100%;
-  margin:0!important;overflow:hidden!important;background:#000!important;color:#fff!important
-}
-body.mtube-pip-document #slide.pip-window{
-  position:relative!important;inset:auto!important;display:block!important;flex:1 1 auto!important;
-  width:100%!important;height:auto!important;min-height:200px!important;overflow:hidden!important;
-  background:#000!important;pointer-events:auto!important
-}
-body.mtube-pip-document #slide.pip-window iframe{
-  position:absolute!important;top:0!important;left:0!important;right:0!important;bottom:0!important;
-  width:100%!important;height:100%!important;transform:none!important;border:0!important;
-  pointer-events:auto!important
-}
-#pipBar{
-  flex:0 0 48px;display:flex;align-items:center;gap:9px;box-sizing:border-box;
-  width:100%;height:48px;padding:0 10px;background:#111318;color:#fff;
-  border-top:1px solid #2b2e36
-}
-#pipTitle{
-  flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  font:650 13px/1.2 -apple-system,system-ui,"Segoe UI",sans-serif
-}
-#pipBar button{
-  flex:none;min-height:32px;padding:0 11px;border:1px solid #3a3e48;border-radius:9px;
-  background:#20232b;color:#fff;font:650 12px -apple-system,system-ui,"Segoe UI",sans-serif;
-  cursor:pointer
-}
-#pipBar button:active{background:#343946}
-#stage.pip-active #ui,#stage.pip-active #controlsDock,#stage.pip-active #hint,
-#stage.pip-active #flash,#stage.pip-active #playerStatus,#stage.pip-active #audlbl,
-#stage.pip-active #list{display:none!important}
-@media(max-width:420px){#playerActions{gap:6px;flex-wrap:wrap}}
