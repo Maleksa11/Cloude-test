@@ -732,25 +732,25 @@
     if (P.playing) revealControls(); else keepControls();
     flash.classList.add('show'); setTimeout(function () { flash.classList.remove('show'); }, 450);
   }
-  function seek(t) {
+  function seek(t, wasHeld) {
     t = Math.max(0, +t || 0);
     if (P.dur) t = Math.min(t, Math.max(0, P.dur - 0.25));
     cmd('seekTo', [t, true]); P.t = t; P.clockAt = P.remoteAt = Date.now(); paint(t);
     P.target = { t: t, until: Date.now() + 1800 };
-    if (P.playing && P.started) keepPlaying();
+    if (P.playing && P.started) keepPlaying(wasHeld === true);
   }
   // After a jump the video goes on by itself. Phones often drop the first "play" while the
   // player is still loading the new place, so it is repeated until the player really plays.
   var keep = { token: -1, timers: [], saw: 0 };
   function stopKeeping() { keep.token = -1; keep.timers.forEach(clearTimeout); keep.timers = []; }
-  function keepPlaying() {
+  function keepPlaying(wasHeld) {
     stopKeeping();
     keep.token = P.token; keep.saw = 0; P.state = 0;
     cmd('playVideo');
     keep.timers = [150, 400, 800, 1400, 2200, 3200, 4500].map(function (ms) {
       return setTimeout(function () {
         if (keep.token !== P.token || P.dragging || stage.hidden || P.state === 1) return;
-        var stuck = keep.saw !== 3; // no sign that it is loading
+        var stuck = keep.saw === 2 || (wasHeld && keep.saw !== 3); // still paused, no sign that it is loading
         if (ms === 3200 && stuck && !P.playlist) cmd('loadVideoById', [{ videoId: P.id, startSeconds: P.t }]);
         else if (ms < 4500) cmd('playVideo');
         else { stopKeeping(); if (stuck) { P.playing = false; keepControls(); playButton(); } }
@@ -981,7 +981,7 @@
     P.dragging = false; clearTimeout(scrub.timer); scrub.timer = 0; clearTimeout(scrub.hold);
     trk.classList.remove('dragging'); stage.classList.remove('scrubbing'); hideSeekPreview();
     P.playing = scrub.resume;
-    seek(P.t);
+    seek(P.t, scrub.held);
     playButton(); scheduleHide();
   }
   trk.addEventListener('pointerdown', function (e) {
