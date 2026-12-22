@@ -1091,7 +1091,7 @@
   // ===========================================================================
   $('ui').addEventListener('click', function (e) { if (e.target.closest('button') && !e.target.closest('#b-back')) revealControls(); });
   $('controlsDock').addEventListener('click', function (e) {
-    if (e.target.closest('button')) revealControls();
+    if (e.target.closest('button,a')) revealControls();
     else if (!e.target.closest('#trk')) tap(rot() ? e.clientY : e.clientX);
   });
   $('b-toggle').addEventListener('click', toggle);
@@ -1103,6 +1103,14 @@
   $('b-autoplay').addEventListener('click', function () {
     settings.autoplay = !settings.autoplay; ls('autoplay', settings.autoplay ? '1' : '0');
     updateAutoplay(); hint(settings.autoplay ? 'Autoplay on' : 'Autoplay off');
+  });
+  // Hands the video to YouTube's own app at the same second. It keeps playing there in a small
+  // window after you leave, which YouTube does not allow for a player inside another site.
+  function appLink() { if (P.id) $('b-app').href = 'https://www.youtube.com/watch?v=' + P.id + '&t=' + Math.max(0, Math.floor(P.t || 0)) + 's'; }
+  $('b-app').addEventListener('pointerdown', appLink);
+  $('b-app').addEventListener('click', function (e) {
+    if (!P.id) { e.preventDefault(); return; }
+    appLink(); stopKeeping(); P.wantsPlay = false; cmd('pauseVideo'); flushProgress(); revealControls();
   });
   $('b-list').addEventListener('click', function () {
     $('list').classList.add('open'); setTab('playlist');
@@ -1187,11 +1195,11 @@
   // Offline shell
   (function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
-    var swUrl='sw.js?v=88';
+    var swUrl='sw.js?v=89';
     if (window.trustedTypes && window.trustedTypes.createPolicy) {
       try {
         swUrl = window.trustedTypes.createPolicy('mtube-sw', { createScriptURL: function (value) {
-          if (value !== 'sw.js?v=88') throw new Error('Blocked service worker URL');
+          if (value !== 'sw.js?v=89') throw new Error('Blocked service worker URL');
           return value;
         } }).createScriptURL(swUrl);
       } catch (e) { return; }

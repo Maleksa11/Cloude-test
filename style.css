@@ -14,8 +14,8 @@ html[dir=ltr] .row.cur{box-shadow:inset 3px 0 0 var(--ac)}
 #slide.fit iframe{top:50%;left:0;width:100%;height:56.25vw;transform:translateY(-50%)}
 #touch{position:absolute;inset:0;z-index:2;display:block;pointer-events:auto;touch-action:none;-webkit-user-select:none!important;user-select:none!important;-webkit-touch-callout:none!important;-webkit-tap-highlight-color:transparent}
 #ui{position:absolute;inset:0;z-index:3;pointer-events:none}
-#ui button,#playerActions button{width:42px;height:42px;padding:0;border-radius:50%;border:1px solid rgba(255,255,255,.16);background:rgba(22,24,30,.76);color:#fff;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);transition:transform .12s,background .15s;pointer-events:auto;flex:none}
-#ui button:active,#playerActions button:active{transform:scale(.92)}
+#ui button,#playerActions button,#playerActions a{width:42px;height:42px;padding:0;border-radius:50%;border:1px solid rgba(255,255,255,.16);background:rgba(22,24,30,.76);color:#fff;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);transition:transform .12s,background .15s;pointer-events:auto;flex:none}
+#ui button:active,#playerActions button:active,#playerActions a:active{transform:scale(.92)}
 #ui button.on,#playerActions button.on{background:linear-gradient(135deg,#ff4468,#ff7a45);border-color:transparent}
 #ui svg,#playerActions svg,#lh svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;display:block}
 #b-back{position:absolute;top:calc(env(safe-area-inset-top,0px) + 14px);left:50%;transform:translateX(-50%)}
@@ -36,7 +36,7 @@ html[dir=ltr] .row.cur{box-shadow:inset 3px 0 0 var(--ac)}
 #seekPreview.no-thumb{padding:7px 11px}
 #seekPreview.no-thumb #seekThumb{display:none}
 #playerActions{display:flex;align-items:center;justify-content:center;gap:12px}
-#playerActions button{width:40px;height:40px}
+#playerActions button,#playerActions a{width:40px;height:40px}
 #stage.aud #slide iframe{top:50%;left:50%;width:96px;height:54px;transform:translate(-50%,-50%);opacity:.6;border-radius:8px}
 #audlbl{display:none;position:absolute;z-index:1;left:0;right:0;top:calc(50% + 48px);text-align:center;color:#aaa;font-size:15px;pointer-events:none}
 #stage.aud #audlbl{display:block}
@@ -57,7 +57,7 @@ html[dir=ltr] .row.cur{box-shadow:inset 3px 0 0 var(--ac)}
 @media(max-width:420px){
  #controlsDock{left:8px;right:8px;bottom:calc(env(safe-area-inset-bottom,0px) + 10px);padding:10px 10px 9px;border-radius:17px}
  #playerActions{gap:10px}
- #playerActions button{width:38px;height:38px}
+ #playerActions button,#playerActions a{width:38px;height:38px}
  #seekThumb{width:144px;height:81px}
 }
 
