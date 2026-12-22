@@ -43,8 +43,8 @@ check(headerCsp.replace("frame-ancestors 'none'; ", "") === metaCsp, "header and
 
 // 3. The embedded player stays sandboxed.
 check(html.includes('sandbox="allow-scripts allow-same-origin allow-presentation"'), "the player iframe lost its sandbox");
-check(html.includes('allow="autoplay; encrypted-media; fullscreen; picture-in-picture"'), "the player iframe must have explicit PiP permission");
-check(headers.includes('picture-in-picture=(self "https://www.youtube.com")'), "PiP must be limited to this site and the YouTube player");
+check(!html.includes('id="b-pip"'), "unsupported floating-player button must stay removed");
+check(headers.includes("picture-in-picture=()"), "PiP must remain disabled");
 
 // 4. Hardening response headers are present.
 for (const header of ["Cross-Origin-Opener-Policy: same-origin", "Cross-Origin-Resource-Policy: same-origin",
@@ -55,6 +55,8 @@ for (const header of ["Cross-Origin-Opener-Policy: same-origin", "Cross-Origin-R
 
 // 5. No dangerous DOM or script sinks in the application code.
 const app = await read("dist/app.js");
+check(!app.includes("documentPictureInPicture"), "unsupported floating-window code must stay removed");
+check(app.includes("navigator.mediaSession"), "media-session controls should remain available where supported");
 for (const sink of [/\binnerHTML\b/, /\bouterHTML\b/, /\binsertAdjacentHTML\b/, /\bdocument\.write\b/, /\beval\(/, /\bnew Function\b/, /\bsrcdoc\b/]) {
   check(!sink.test(app), "app.js uses a forbidden sink: " + sink);
 }
