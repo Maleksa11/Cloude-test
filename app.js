@@ -73,7 +73,7 @@
     function once() {
       var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, timeoutMs || 15000) : 0;
-      return fetch(path, { credentials: 'omit', cache: 'default', referrerPolicy: 'no-referrer', headers: { Accept: 'application/json' }, signal: ctrl ? ctrl.signal : undefined })
+      return fetch(path, { credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', headers: { Accept: 'application/json' }, signal: ctrl ? ctrl.signal : undefined })
         .then(function (r) {
           return r.json().catch(function () { return {}; }).then(function (body) {
             if (!r.ok) { var err = new Error(body && body.error ? body.error : 'HTTP ' + r.status); err.status = r.status; throw err; }
@@ -1030,11 +1030,11 @@
   // Offline shell
   (function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
-    var swUrl='sw.js?v=84';
+    var swUrl='sw.js?v=85';
     if (window.trustedTypes && window.trustedTypes.createPolicy) {
       try {
         swUrl = window.trustedTypes.createPolicy('mtube-sw', { createScriptURL: function (value) {
-          if (value !== 'sw.js?v=84') throw new Error('Blocked service worker URL');
+          if (value !== 'sw.js?v=85') throw new Error('Blocked service worker URL');
           return value;
         } }).createScriptURL(swUrl);
       } catch (e) { return; }

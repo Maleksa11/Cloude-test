@@ -91,6 +91,10 @@ test("the next search page is fetched with the continuation token", async () => 
 
 test("up next keeps what relates to the video and drops what YouTube shows everyone", async () => {
   globalThis.fetch = async (url, init) => {
+    if (new URL(String(url)).pathname === "/youtubei/v1/search") {
+      assert.match(JSON.parse(init.body).query, /Christmas Horror Game/);
+      return ok({ contents: [video(id(20), "Another Christmas Horror Game", "CaseOh"), video(id(21), "Cute cats compilation", "Cats")] });
+    }
     assert.equal(new URL(String(url)).pathname, "/youtubei/v1/next");
     assert.equal(JSON.parse(init.body).videoId, "dI_MVjoctJM");
     return ok({ contents: { twoColumnWatchNextResults: {
@@ -114,8 +118,8 @@ test("up next keeps what relates to the video and drops what YouTube shows every
   const data = await response.json();
   assert.equal(data.author, "CaseOh");
   const ids = data.items.map((v) => v.id);
-  for (const keep of [id(1), id(3), id(4), id(6), id(8)]) assert.ok(ids.includes(keep), "keeps " + keep);
-  for (const drop of [id(2), id(5), id(7), id(9)]) assert.ok(!ids.includes(drop), "drops " + drop);
+  for (const keep of [id(1), id(3), id(4), id(6), id(8), id(20)]) assert.ok(ids.includes(keep), "keeps " + keep);
+  for (const drop of [id(2), id(5), id(7), id(9), id(21)]) assert.ok(!ids.includes(drop), "drops " + drop);
   assert.ok(ids.indexOf(id(8)) < ids.indexOf(id(6)), "the same creator's horror games come before other creators");
 });
 

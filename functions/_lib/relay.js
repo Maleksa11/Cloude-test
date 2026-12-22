@@ -4,7 +4,7 @@
 
 const SITE_HOST = "cloude-test.pages.dev";
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
-const RELAY_VERSION = "mtube-relay-3";
+const RELAY_VERSION = "mtube-relay-4";
 const YT_ORIGIN = "https://www.youtube.com";
 const WEB_CLIENT = { clientName: "WEB", clientVersion: "2.20251210.01.00" };
 const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -362,7 +362,8 @@ function titleTokens(title) {
 const channelKey = (name) => String(name || "").toLowerCase().normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, "");
 const FRESH_STREAM = /^streamed\s+\d+\s*(?:s|m|min|h|d|second|minute|hour|day)/i;
 
-export function rankRelated(seed, list) {
+// strict: only videos with a real tie, however few.
+export function rankRelated(seed, list, strict = false) {
   const seedKey = channelKey(seed.author);
   const seedWords = titleTokens(seed.title);
   for (const w of titleTokens(seed.author)) seedWords.add(w);
@@ -398,6 +399,7 @@ export function rankRelated(seed, list) {
   }
   const order = (a, b) => (b.score - a.score) || (a.index - b.index);
   const kept = rows.filter((x) => x.score >= 1).sort(order);
+  if (strict) return rows.filter((x) => x.score >= 0.5).sort(order).map((x) => x.v);
   // Few clear ties: first the nearly related ones, then, for lists without any structure
   // (music, one-off topics), YouTube's own order.
   if (kept.length < 6) kept.push(...rows.filter((x) => x.score > 0 && x.score < 1).sort(order).slice(0, 6 - kept.length));
@@ -438,7 +440,23 @@ async function related(id) {
   }
   const list = [];
   collectVideos(watch && watch.secondaryResults, list, new Set([id]));
-  const ranked = rankRelated(seed, list);
+  let ranked = rankRelated(seed, list, true);
+  // YouTube's list is sometimes mostly videos it shows everyone. Then the same subject is
+  // looked up in YouTube's search, and those results must pass the same test. Unrelated
+  // videos are never used to fill the space while there are related ones.
+  if (ranked.length < 12 && seed.title) {
+    try {
+      const found = [], seen = new Set([id, ...list.map((v) => v.id)]);
+      // The title alone, so other creators on the same subject come up too. The creator is
+      // added only when the title says too little by itself ("Mrs Miller…").
+      const telling = [...titleTokens(seed.title)].filter((w) => !WEAK_WORDS.has(w)).length;
+      const query = (seed.title.replace(/[|•()\[\]"“”…]+/g, " ").slice(0, 90) + (telling < 2 ? " " + seed.author : "")).replace(/\s+/g, " ").trim();
+      const data = await innertube("search", { query, params: "EgIQAQ%3D%3D" }, 5000);
+      collectVideos(data.contents, found, seen);
+      ranked = rankRelated(seed, [...list, ...found], true);
+    } catch {}
+  }
+  if (ranked.length < 4) ranked = rankRelated(seed, list);
   const items = (await withOriginalTitles(ranked)).filter((v) => isPreferredRecommendationText(v.title));
   return { title: seed.title.slice(0, 300), author: seed.author.slice(0, 120), items: items.slice(0, 30) };
 }
