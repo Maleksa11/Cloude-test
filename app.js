@@ -509,11 +509,18 @@
   function cmd(func, args) {
     try { yt.contentWindow.postMessage(JSON.stringify({ event: 'command', func: func, args: args || [] }), 'https://www.youtube.com'); } catch (e) {}
   }
+  // The player opens in the video's own language. Otherwise YouTube translates the title it
+  // shows, and may pick a dubbed sound track.
+  function playerLang(id) {
+    var known = titles[id] || {};
+    return /[\u0600-\u06FF]/.test(known.t || '') ? 'ar' : 'en';
+  }
   function embedUrl(id, start, list) {
     var q = P.native ? 'autoplay=1&controls=1&playsinline=0&fs=1&rel=0&iv_load_policy=3&enablejsapi=1'
       : 'autoplay=1&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&disablekb=1&fs=0&cc_load_policy=0&enablejsapi=1';
     try { if (/^https?:/.test(location.href)) q += '&origin=' + encodeURIComponent(location.origin); } catch (e) {}
     if (start > 1) q += '&start=' + Math.floor(start);
+    if (id) q += '&hl=' + playerLang(id);
     return list ? 'https://www.youtube.com/embed/videoseries?list=' + encodeURIComponent(list) + '&' + q
       : 'https://www.youtube.com/embed/' + id + '?' + q;
   }
@@ -605,12 +612,12 @@
     P.id = id; P.t = start || 0; P.dur = (P.queue[P.index] && P.queue[P.index].seconds) || 0;
     P.started = false; P.playing = false; P.rec = []; P.recFor = '';
     paint(P.t); playButton(); setStatus('loading'); hideSeekPreview();
-    if (P.ready && !P.playlist) {
+    if (P.ready && !P.playlist && P.lang === playerLang(id)) {
       cmd('loadVideoById', [{ videoId: id, startSeconds: start || 0 }]);
     } else {
       P.loadToken++;
       var token = P.loadToken;
-      P.ready = false;
+      P.ready = false; P.lang = playerLang(id);
       newFrame(embedUrl(id, start, ''), function () { if (token === P.loadToken) { P.ready = true; listen(token); } });
     }
     clearTimeout(P.startTimer);
@@ -1030,11 +1037,11 @@
   // Offline shell
   (function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
-    var swUrl='sw.js?v=85';
+    var swUrl='sw.js?v=86';
     if (window.trustedTypes && window.trustedTypes.createPolicy) {
       try {
         swUrl = window.trustedTypes.createPolicy('mtube-sw', { createScriptURL: function (value) {
-          if (value !== 'sw.js?v=85') throw new Error('Blocked service worker URL');
+          if (value !== 'sw.js?v=86') throw new Error('Blocked service worker URL');
           return value;
         } }).createScriptURL(swUrl);
       } catch (e) { return; }
