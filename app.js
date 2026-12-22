@@ -643,7 +643,7 @@
     hint(HINT, 3500);
   }
   function resetVideo(v, start) {
-    clearTimeout(P.endTimer);
+    clearTimeout(P.endTimer); stopKeeping(); P.target = null; P.state = -1;
     P.id = v ? v.id : ''; P.title = ''; P.t = start || 0; P.dur = (v && v.seconds) || (titles[P.id] || {}).l || 0;
     P.started = false; P.playing = false; P.wantsPlay = true; P.rec = []; P.recFor = ''; P.clockAt = 0;
     paint(P.t); playButton(); setStatus('loading'); hideSeekPreview();
@@ -684,7 +684,7 @@
     if (stage.hidden) return;
     flushProgress();
     P.token++; P.ready = false; P.id = ''; P.playing = false; P.started = false; P.wantsPlay = false; P.dragging = false;
-    clearTimeout(P.startTimer); clearTimeout(P.hideTimer); clearTimeout(P.endTimer);
+    clearTimeout(P.startTimer); clearTimeout(P.hideTimer); clearTimeout(P.endTimer); stopKeeping();
     newFrame('');
     stage.hidden = true; stage.classList.remove('controls-hidden', 'scrubbing'); $('setup').hidden = false;
     setStatus(''); closeList(); hideSeekPreview();
@@ -725,16 +725,37 @@
   }
 
   function toggle() {
+    stopKeeping();
     if (P.playing) { P.playing = false; P.wantsPlay = false; cmd('pauseVideo'); icon(flash, 'pause'); }
     else { P.playing = true; P.wantsPlay = true; if (!P.started) setStatus('loading'); cmd('playVideo'); icon(flash, 'play'); }
     playButton();
     if (P.playing) revealControls(); else keepControls();
     flash.classList.add('show'); setTimeout(function () { flash.classList.remove('show'); }, 450);
   }
-  function seek(t) {
+  function seek(t, wasHeld) {
     t = Math.max(0, +t || 0);
     if (P.dur) t = Math.min(t, Math.max(0, P.dur - 0.25));
     cmd('seekTo', [t, true]); P.t = t; P.clockAt = P.remoteAt = Date.now(); paint(t);
+    P.target = { t: t, until: Date.now() + 1800 };
+    if (P.playing && P.started) keepPlaying(wasHeld === true);
+  }
+  // After a jump the video goes on by itself. Phones often drop the first "play" while the
+  // player is still loading the new place, so it is repeated until the player really plays.
+  var keep = { token: -1, timers: [], saw: 0 };
+  function stopKeeping() { keep.token = -1; keep.timers.forEach(clearTimeout); keep.timers = []; }
+  function keepPlaying(wasHeld) {
+    stopKeeping();
+    keep.token = P.token; keep.saw = 0; P.state = 0;
+    cmd('playVideo');
+    keep.timers = [150, 400, 800, 1400, 2200, 3200, 4500].map(function (ms) {
+      return setTimeout(function () {
+        if (keep.token !== P.token || P.dragging || stage.hidden || P.state === 1) return;
+        var stuck = keep.saw === 2 || (wasHeld && keep.saw !== 3); // still paused, no sign that it is loading
+        if (ms === 3200 && stuck && !P.playlist) cmd('loadVideoById', [{ videoId: P.id, startSeconds: P.t }]);
+        else if (ms < 4500) cmd('playVideo');
+        else { stopKeeping(); if (stuck) { P.playing = false; keepControls(); playButton(); } }
+      }, ms);
+    });
   }
 
   // ---- Messages from the YouTube player
@@ -775,12 +796,17 @@
       if (typeof info.playlistIndex === 'number') P.index = info.playlistIndex;
     }
     if (typeof info.duration === 'number' && info.duration > 0) { P.dur = info.duration; if (!P.dragging) paint(P.t); }
-    if (typeof info.currentTime === 'number' && info.currentTime >= 0 && !P.dragging) {
+    // Just after a jump the player still reports the old place for a moment.
+    var stale = P.target && Date.now() < P.target.until && Math.abs(info.currentTime - P.target.t) > 4;
+    if (typeof info.currentTime === 'number' && info.currentTime >= 0 && !P.dragging && !stale) {
       P.t = info.currentTime; P.clockAt = P.remoteAt = Date.now(); paint(P.t);
+      if (keep.token === P.token && P.target && P.t - P.target.t > 0.5 && P.t - P.target.t < 4) { P.state = 1; stopKeeping(); } // it moves: it plays
       if (P.started && P.t > 0 && Date.now() - P.lastSave > 10000) { P.lastSave = Date.now(); saveProgress(P.id, P.t, P.dur); }
     }
     if (typeof state !== 'number' || P.dragging) return; // a drag pauses the video and resumes it
+    P.state = keep.saw = state;
     if (state === 1) {
+      stopKeeping();
       clearTimeout(P.startTimer); setStatus('');
       P.playing = true; P.wantsPlay = false; P.started = true;
       captionsOff();
@@ -792,6 +818,8 @@
         if (stage.classList.contains('aud')) cmd('setPlaybackQuality', ['tiny']);
       }
       revealControls();
+    } else if (state === 2 && keep.token === P.token) {
+      return; // the pause of the drag, reported late: the video is about to go on
     } else if (state === 2) {
       P.playing = false; keepControls();
       if (!P.started && P.wantsPlay) setStatus('');
@@ -873,47 +901,48 @@
     var s = window.getSelection(); if (s && s.rangeCount) s.removeAllRanges();
   });
 
-  // ---- Timeline. The small picture is YouTube's own preview picture of that second when
-  // YouTube gives it, and otherwise the nearest picture it publishes of the video. While you
-  // drag, the video itself also moves, so the big picture is always the exact second.
-  var pics = { id: '', sheet: null, marks: [] }, picsCache = Object.create(null), loadedPics = Object.create(null);
-  function preload(url) { if (loadedPics[url]) return; loadedPics[url] = new Image(); loadedPics[url].src = url; }
-  function publicMarks(id, dur) {
-    return dur > 0 ? [0.25, 0.5, 0.75].map(function (f, i) { return { t: dur * f, url: 'https://i.ytimg.com/vi/' + id + '/mq' + (i + 1) + '.jpg' }; }) : [];
+  // ---- Timeline. The small picture is YouTube's own picture of that very second and is
+  // shown only when YouTube gives it: a picture of another place would mislead. While you
+  // hold the timeline the video itself waits at the exact second, and goes on when you let go.
+  var pics = { id: '', sheet: null }, picsCache = Object.create(null), sheets = Object.create(null);
+  function sheetImage(url) {
+    var im = sheets[url];
+    if (!im) {
+      im = sheets[url] = new Image();
+      im.onload = function () { if (lastRatio >= 0) showSeekPreview(lastRatio); };
+      im.src = url;
+    }
+    return im.complete && im.naturalWidth ? im : null;
   }
   function loadPictures(id) {
-    pics = { id: id, sheet: null, marks: [] };
+    pics = { id: id, sheet: null };
     picsCache[id] = picsCache[id] || api('/api/frames/' + id, 10000);
     picsCache[id].then(function (d) {
+      if (!d.sheets || !d.sheets.length) delete picsCache[id]; // asked again next time
       if (P.id !== id) return;
       var s = (d.sheets || []).slice().sort(function (a, b) { return a.width - b.width; })[0];
-      pics.sheet = s || null; pics.marks = d.marks || [];
-      if (s) { for (var i = 0; i < Math.min(6, Math.ceil(s.count / (s.cols * s.rows))); i++) preload(s.url.replace('$M', String(i))); }
-      else pics.marks.slice(0, 24).forEach(function (m) { preload(m.url); });
-      publicMarks(id, 1).forEach(function (m) { if (!s) preload(m.url); });
-      if ($('seekPreview').style.display === 'flex' && lastRatio >= 0) showSeekPreview(lastRatio);
+      if (!s) return;
+      pics.sheet = s;
+      for (var i = 0; i < Math.min(6, Math.ceil(s.count / (s.cols * s.rows))); i++) sheetImage(s.url.replace('$M', String(i)));
+      if (lastRatio >= 0) showSeekPreview(lastRatio);
     }, function () { delete picsCache[id]; });
   }
   function drawPicture(t) {
-    var box = $('seekThumb'), s = pics.id === P.id ? pics.sheet : null, W = box.clientWidth || 160, H = box.clientHeight || 90;
-    if (s) {
-      var i = s.interval > 0 ? Math.floor(t * 1000 / s.interval) : Math.floor(t / P.dur * s.count);
-      i = Math.max(0, Math.min(s.count - 1, i));
-      var per = s.cols * s.rows, url = s.url.replace('$M', String(Math.floor(i / per))), k = i % per;
-      preload(url);
-      box.style.backgroundImage = 'url("' + url + '")';
-      box.style.backgroundSize = (s.cols * W) + 'px ' + (s.rows * H) + 'px';
-      box.style.backgroundPosition = (-(k % s.cols) * W) + 'px ' + (-Math.floor(k / s.cols) * H) + 'px';
-      return true;
-    }
-    var marks = (pics.id === P.id ? pics.marks : []).concat(publicMarks(P.id, P.dur)), best = null;
-    marks.forEach(function (m) { if (!best || Math.abs(m.t - t) < Math.abs(best.t - t)) best = m; });
-    if (!best || !P.id) return false;
-    preload(best.url);
-    box.style.backgroundImage = 'url("' + best.url + '")'; box.style.backgroundSize = 'cover'; box.style.backgroundPosition = 'center';
+    var box = $('seekThumb'), s = pics.id === P.id ? pics.sheet : null;
+    if (!s) return false;
+    var i = Math.round(s.interval > 0 ? t * 1000 / s.interval : t / P.dur * (s.count - 1));
+    i = Math.max(0, Math.min(s.count - 1, i));
+    var per = s.cols * s.rows, im = sheetImage(s.url.replace('$M', String(Math.floor(i / per)))), k = i % per;
+    if (!im) return false;
+    // The last sheet can hold fewer rows, so its real size counts, not the usual one.
+    var W = 160, H = Math.round(W * s.height / s.width), z = W / s.width;
+    box.style.width = W + 'px'; box.style.height = H + 'px';
+    box.style.backgroundImage = 'url("' + im.src + '")';
+    box.style.backgroundSize = (im.naturalWidth * z) + 'px ' + (im.naturalHeight * z) + 'px';
+    box.style.backgroundPosition = (-(k % s.cols) * W) + 'px ' + (-Math.floor(k / s.cols) * s.height * z) + 'px';
     return true;
   }
-  var lastRatio = -1, scrub = { at: 0, timer: 0, want: 0, resume: false };
+  var lastRatio = -1, scrub = { at: 0, timer: 0, want: 0, resume: false, hold: 0, held: false };
   function trackRatio(e) {
     var r = trk.getBoundingClientRect();
     return Math.max(0, Math.min(1, rot() ? (e.clientY - r.top) / Math.max(1, r.height) : (e.clientX - r.left) / Math.max(1, r.width)));
@@ -937,29 +966,45 @@
       if (P.dragging) { scrub.at = Date.now(); cmd('seekTo', [scrub.want, true]); }
     }, Math.max(0, 220 - (Date.now() - scrub.at)));
   }
-  function moveDrag(e) { var r = trackRatio(e); P.t = r * P.dur; paint(P.t); showSeekPreview(r); scrubTo(P.t); }
-  function stopDrag(t) {
+  function moveDrag(e) { var r = trackRatio(e); P.t = r * P.dur; paint(P.t); showSeekPreview(r); if (scrub.held) scrubTo(P.t); }
+  // Holding or sliding stops the video; a quick tap on the timeline only jumps.
+  function holdVideo() {
+    clearTimeout(scrub.hold);
+    if (scrub.held || !P.dragging) return;
+    scrub.held = true;
+    if (scrub.resume) cmd('pauseVideo');
+    scrubTo(P.t);
+  }
+  // The video starts from the place that was on screen, not from where the finger slipped to
+  // while lifting: on a long video one pixel is half a minute.
+  function stopDrag() {
     if (!P.dragging) return;
-    P.dragging = false; clearTimeout(scrub.timer); scrub.timer = 0;
+    P.dragging = false; clearTimeout(scrub.timer); scrub.timer = 0; clearTimeout(scrub.hold);
     trk.classList.remove('dragging'); stage.classList.remove('scrubbing'); hideSeekPreview();
-    seek(t);
-    if (scrub.resume) { P.playing = true; cmd('playVideo'); }
+    P.playing = scrub.resume;
+    seek(P.t, scrub.held);
     playButton(); scheduleHide();
   }
   trk.addEventListener('pointerdown', function (e) {
     e.preventDefault();
     if (!P.dur) return;
-    scrub.resume = P.playing; scrub.at = 0;
-    P.dragging = true; trk.classList.add('dragging'); stage.classList.add('scrubbing');
+    scrub.resume = P.playing; scrub.at = 0; scrub.held = false; scrub.x = e.clientX; scrub.y = e.clientY;
+    stopKeeping();
+    P.dragging = true; trk.classList.add('dragging'); stage.classList.add('scrubbing'); keepControls();
     try { trk.setPointerCapture(e.pointerId); } catch (x) {}
-    if (P.playing) cmd('pauseVideo');
     moveDrag(e);
+    clearTimeout(scrub.hold); scrub.hold = setTimeout(holdVideo, 180);
   }, { passive: false });
   trk.addEventListener('pointerenter', function (e) { if (e.pointerType === 'mouse') showSeekPreview(trackRatio(e)); });
-  trk.addEventListener('pointermove', function (e) { if (P.dragging) moveDrag(e); else if (e.pointerType === 'mouse') showSeekPreview(trackRatio(e)); });
-  trk.addEventListener('pointerup', function (e) { stopDrag(trackRatio(e) * P.dur); });
-  trk.addEventListener('pointercancel', function () { stopDrag(P.t); });
-  trk.addEventListener('lostpointercapture', function () { stopDrag(P.t); });
+  trk.addEventListener('pointermove', function (e) {
+    if (P.dragging) {
+      if (!scrub.held && Math.abs(e.clientX - scrub.x) + Math.abs(e.clientY - scrub.y) < 3) return;
+      moveDrag(e); holdVideo();
+    } else if (e.pointerType === 'mouse') showSeekPreview(trackRatio(e));
+  });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (n) { trk.addEventListener(n, stopDrag); });
+  // iPhone counts lifting the finger as the person's own action only here; play needs that.
+  trk.addEventListener('touchend', function () { stopDrag(); if (keep.token === P.token) cmd('playVideo'); });
   trk.addEventListener('pointerleave', function () { if (!P.dragging) hideSeekPreview(); });
 
   // ---- Buttons
@@ -1142,11 +1187,11 @@
   // Offline shell
   (function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
-    var swUrl='sw.js?v=87';
+    var swUrl='sw.js?v=88';
     if (window.trustedTypes && window.trustedTypes.createPolicy) {
       try {
         swUrl = window.trustedTypes.createPolicy('mtube-sw', { createScriptURL: function (value) {
-          if (value !== 'sw.js?v=87') throw new Error('Blocked service worker URL');
+          if (value !== 'sw.js?v=88') throw new Error('Blocked service worker URL');
           return value;
         } }).createScriptURL(swUrl);
       } catch (e) { return; }
