@@ -37,6 +37,7 @@ html[dir=ltr] .row.cur{box-shadow:inset 3px 0 0 var(--ac)}
 #seekPreview.no-thumb #seekThumb{display:none}
 #playerActions{display:flex;align-items:center;justify-content:center;gap:12px}
 #playerActions button,#playerActions a{width:40px;height:40px}
+#playerActions a{box-sizing:border-box}
 #stage.aud #slide iframe{top:50%;left:50%;width:96px;height:54px;transform:translate(-50%,-50%);opacity:.6;border-radius:8px}
 #audlbl{display:none;position:absolute;z-index:1;left:0;right:0;top:calc(50% + 48px);text-align:center;color:#aaa;font-size:15px;pointer-events:none}
 #stage.aud #audlbl{display:block}
